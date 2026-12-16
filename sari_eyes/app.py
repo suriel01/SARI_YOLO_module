@@ -150,12 +150,6 @@ def _telegram_dispatchers(settings: Settings, base: str) -> list:
             for i, chat in enumerate(chats)]
 
 
-def _send_text_to_all(settings: Settings, text: str) -> bool:
-    chats = settings.telegram_chat_ids or (settings.telegram_chat_id,)
-    results = [send_message(text, token=settings.telegram_token, chat_id=chat) for chat in chats]
-    return any(results)
-
-
 def build_dispatcher(settings: Settings):
     """ALERT_ROUTE: brain (default), telegram (no brain at all) or both (each with its own queue)."""
     base = os.environ.get("ALERT_QUEUE_DIR", "alert_queue")
@@ -177,7 +171,8 @@ def _brain_dispatcher(settings: Settings, directory: str, text_fallback: bool) -
             lambda p: mqtt_transport.publish_alert(settings, p),
         ],
         # With "both" the photo already went to Telegram, so no extra text when the brain is down.
-        telegram=(lambda text: _send_text_to_all(settings, text))
+        # The brain owns the alerts; this "brain unreachable" text goes to the first (owner's) chat only.
+        telegram=(lambda text: send_message(text, token=settings.telegram_token, chat_id=settings.telegram_chat_id))
         if text_fallback else None,
         node_id=settings.node_id,
     )

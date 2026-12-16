@@ -78,6 +78,15 @@ def test_a_chat_that_fails_does_not_resend_to_the_others(photos, monkeypatch):
     assert photos.count(CHAT) == 1 and photos.count("-1") == 2
 
 
+def test_brain_down_text_goes_to_the_owner_only(monkeypatch, tmp_path):
+    monkeypatch.setenv("ALERT_QUEUE_DIR", str(tmp_path / "q"))
+    texts = []
+    monkeypatch.setattr(app, "send_message", lambda text, token, chat_id, **k: texts.append(chat_id) or True)
+    d = app.build_dispatcher(load_settings(base_env(TELEGRAM_CHAT_ID=f"{CHAT},{GROUP}")))
+    assert d.telegram("cerebro caído") is True
+    assert texts == [CHAT]
+
+
 # -- S2 bot answers every listed chat, in that chat ------------------------------------------------
 @pytest.fixture
 def group_nodes(tmp_path):

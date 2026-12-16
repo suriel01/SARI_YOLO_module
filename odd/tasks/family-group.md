@@ -7,16 +7,18 @@ Branch: `feat/camera-sources` (Eyes). Test runner: `.venv/bin/pytest -q`. Delive
 - S2 The command bot answers every listed chat and replies in the chat the command came from; any other chat is ignored and its id is logged so the owner can authorize it.
 - S3 "añade un comando para solicitar captura de una camara en especifico": `/cam1` … `/camN`, one per node file in name order, listed in the menu with the camera name.
 - S4 "un comando /chat para que claude conteste, usa el claude de la jetson para que tambien conteste en el grupo": `/chat <pregunta>` relays the question and the current /status text to Claude Code running on the Jetson host with no tools, no MCP servers and no user settings (`claude -p --tools "" --strict-mcp-config --setting-sources "" --no-session-persistence`). Limits: 500 characters, one answer at a time, 60 s, 10 questions per person per hour. Claude never runs a physical action.
-- S5 The Claude responder runs on the Jetson host (not in the bot container), listens on 127.0.0.1 only, requires a shared token file (0600), and authenticates with a long-lived `claude setup-token` OAuth token kept in a 0600 file (the interactive login on the Jetson expired 2026-12-09..12).
+- S5 The Claude responder runs on the Jetson host (not in the bot container), listens on a Unix socket in a 0700 folder of the host user (review 2026-12-16: a loopback TCP port could be taken by another tenant on the shared host network), requires a shared token file (0600), and authenticates with a long-lived `claude setup-token` OAuth token kept in a 0600 file (the interactive login on the Jetson expired 2026-12-09..12).
 
 ## Tasks
 | ID | Specs | Route | Status | Commit |
 |---|---|---|---|---|
 | T1 | S1-S3 | inline | done (RED 16 failed → GREEN 496) | see commit |
 | T2 | S4-S5 | inline | done (RED 17+17 failed → GREEN 530) | see commit |
+| T2b | S1, S4-S5 | inline | done: review fixes (RED 13 failed + 5 errors → GREEN 539) | see commit |
 | T3 | S1-S5 | inline (Jetson deploy + owner creates the group) | pending | |
 
 ## Log
 - L1 2026-12-16 user: "despues, ya que no hay nadie en casa. vamos a crear un grupo familiar donde conteste el bot en el grupo y se puedan solicitar capturas y estatus, añade un comando para solicitar captura de una camara en especifico y un comando /chat para que claude conteste, usa el claude de la jetson para que tambien conteste en el grupo. Como lo cofigurarias?" A design was proposed: privacy mode on, chat allow-list, /cam1-N, a tool-less host responder. User: "Sí, al grupo" (alerts go to the group too).
 - L2 Probe on the Jetson: `claude -p --tools ""` refused with "this login reached its time limit and cannot be renewed ... use `claude setup-token` and set CLAUDE_CODE_OAUTH_TOKEN for unattended jobs". The owner must run `claude setup-token` on the Jetson.
 - L3 2026-12-16 /chat is offered only when the responder is configured (no dead menu entry). The responder token is shared through a 0600 file mounted read-only; the OAuth token never enters the bot container. A test guard forbids env defaults for *TOKEN* names, so paths use `or` defaults.
+- L4 2026-12-16 Independent review (3 lenses + adversarial verifiers): blocker confirmed twice — `claude-responder.sh` saved flock's pid, so `stop` left the responder running; fixed with `flock -n -F` and a lock-based `status`, proven with real flock. Advisories fixed: TCP loopback replaced by a private Unix socket (port squatting by another tenant could steal the token and post fake answers), 10 s request timeout, /chat offered only when the responder runs at `eyes-bot.sh up`, `/chat` followed by a newline, README steps. Decision: with ALERT_ROUTE=brain the node's "brain unreachable" text goes to the first chat only (the brain owns alerts on that route), so S1's per-chat queues apply to telegram/both.

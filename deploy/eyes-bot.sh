@@ -34,8 +34,16 @@ for f in "${files[@]}"; do
 done
 
 export EYES_CLAUDE_TOKEN_FILE=${EYES_CLAUDE_TOKEN_FILE:-${XDG_CONFIG_HOME:-$HOME/.config}/sari-eyes/claude-responder.token}
+export EYES_CLAUDE_RUN_DIR=${EYES_CLAUDE_RUN_DIR:-${EYES_STATE_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}/sari-eyes}/run}
+export EYES_CLAUDE_CHAT=0
 if [[ $1 == up || $1 == restart ]]; then
-  "$here/claude-responder.sh" token  # shared with the host responder; created once, never rotated here
+  "$here/claude-responder.sh" prepare  # token and socket folder; created once, never rotated here
+  if "$here/claude-responder.sh" status >/dev/null 2>&1; then
+    EYES_CLAUDE_CHAT=1
+  else
+    echo "note: the Claude responder is not running, so /chat stays off" \
+         "(deploy/claude-responder.sh start, then deploy/eyes-bot.sh up)" >&2
+  fi
 fi
 
 export EYES_NODES_DIR=$nodes_dir

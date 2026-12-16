@@ -2,7 +2,9 @@
 
 It runs on the Jetson host, not in a container, because Claude Code and its sign-in live there
 (``python3 -m sari_eyes.claude_responder``, started by deploy/claude-responder.sh). The command bot
-posts ``{"question", "context", "asker"}`` to ``http://127.0.0.1:<port>/ask`` with a shared token.
+posts ``{"question", "context", "asker"}`` to ``/ask`` on a Unix socket with a shared token. The socket
+lives in a 0700 directory of the host user (bind-mounted into the bot container, which runs as that
+user), so no other user or container on the shared host network can reach it or take its place.
 
 Claude runs with no tools, no MCP servers and no user or project settings, in an empty temporary
 directory, so a question from the group can only produce text: it cannot run commands, read files,
@@ -12,30 +14,32 @@ project dependencies).
 from __future__ import annotations
 
 import hmac
+import http.client
 import json
 import logging
 import os
 import shutil
 import signal
+import socket
+import socketserver
 import stat
 import subprocess
 import tempfile
 import threading
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 from typing import Callable, Mapping, Optional, Tuple
 
 logger = logging.getLogger("sari_eyes.claude_responder")
 
 TOKEN_HEADER = "X-SARI-Claude-Token"
-DEFAULT_PORT = 8790
+REQUEST_TIMEOUT_S = 10  # a connection that sends nothing is dropped
 MAX_QUESTION = 500
 MAX_CONTEXT = 4000
 MAX_ASKER = 64
 MAX_ANSWER = 3500
 MAX_BODY = 16 * 1024
 TIMEOUT_S = 60
-LOOPBACK = ("127.0.0.1", "::1", "localhost")
 # Only these variables reach Claude; everything else in the service's environment is dropped.
 ENV_ALLOWLIST = ("HOME", "PATH", "LANG", "LC_ALL", "USER", "LOGNAME", "TZ")
 
@@ -165,15 +169,54 @@ class Responder:
             self._lock.release()
 
 
-def make_server(responder: Responder, token: str, bind: str = "127.0.0.1", port: int = DEFAULT_PORT):
-    """HTTP server on the loopback interface only; every request needs the shared token."""
-    if bind not in LOOPBACK:
-        raise ValueError("the Claude responder only listens on the loopback interface")
+class UnixHTTPConnection(http.client.HTTPConnection):
+    """http.client over a Unix socket (the bot's side; standard library only)."""
+
+    def __init__(self, path: str, timeout: float) -> None:
+        super().__init__("localhost", timeout=timeout)
+        self._path = path
+
+    def connect(self) -> None:
+        sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        sock.settimeout(self.timeout)
+        try:
+            sock.connect(self._path)
+        except OSError:
+            sock.close()
+            raise
+        self.sock = sock
+
+
+def _private_dir(directory: Path) -> None:
+    try:
+        st = directory.stat()
+    except OSError:
+        raise ResponderError(f"{directory} does not exist") from None
+    if not stat.S_ISDIR(st.st_mode) or st.st_uid != os.getuid() or stat.S_IMODE(st.st_mode) & 0o077:
+        raise ResponderError(f"{directory} must be a directory of this user with mode 700")
+
+
+class _UnixHTTPServer(socketserver.ThreadingUnixStreamServer):
+    daemon_threads = True
+
+
+def make_server(responder: Responder, token: str, socket_path: str):
+    """HTTP server on a Unix socket (0600) in a private (0700) directory; every request needs the token."""
+    path = Path(socket_path)
+    _private_dir(path.parent)
+    if path.exists() or path.is_symlink():
+        if not stat.S_ISSOCK(path.lstat().st_mode):
+            raise ResponderError(f"{path} exists and is not a socket")
+        path.unlink()  # stale socket from a crash; the start script's lock rules out a live responder
     expected = token.encode()
 
     class Handler(BaseHTTPRequestHandler):
         server_version = "sari-claude"
         sys_version = ""
+        timeout = REQUEST_TIMEOUT_S
+
+        def address_string(self) -> str:
+            return "local"
 
         def _reply(self, status: int, body: dict) -> None:
             data = json.dumps(body, ensure_ascii=False).encode()
@@ -217,8 +260,12 @@ def make_server(responder: Responder, token: str, bind: str = "127.0.0.1", port:
         def log_message(self, fmt, *args) -> None:
             logger.debug("%s", fmt % args)
 
-    server = ThreadingHTTPServer((bind, port), Handler)
-    server.daemon_threads = True
+    old = os.umask(0o177)
+    try:
+        server = _UnixHTTPServer(str(path), Handler)
+    finally:
+        os.umask(old)
+    os.chmod(path, 0o600)
     return server
 
 
@@ -227,12 +274,12 @@ def main() -> None:
                         format="%(asctime)s [%(levelname)s] %(name)s: %(message)s")
     home = Path.home()
     token_file = os.environ.get("SARI_CLAUDE_TOKEN_FILE") or str(home / ".config/sari-eyes/claude-responder.token")
+    socket_path = os.environ.get("SARI_CLAUDE_SOCKET") or str(home / ".local/state/sari-eyes/run/claude.sock")
     oauth_file = os.environ.get("SARI_CLAUDE_OAUTH_FILE") or str(home / ".config/sari-eyes/claude-oauth.token")
     binary = os.environ.get("SARI_CLAUDE_BIN") or shutil.which("claude") or str(home / ".local/bin/claude")
     try:
         token = read_secret_file(token_file, min_length=24)
-        port = int(os.environ.get("SARI_CLAUDE_PORT", DEFAULT_PORT))
-    except (ResponderError, ValueError) as exc:
+    except ResponderError as exc:
         logger.error("Claude responder not started: %s", exc)
         raise SystemExit(2)
     if not Path(oauth_file).exists():
@@ -241,8 +288,12 @@ def main() -> None:
         oauth_file = None
     responder = Responder(binary=binary, model=os.environ.get("SARI_CLAUDE_MODEL", "haiku"),
                           oauth_token_file=oauth_file)
-    server = make_server(responder, token, port=port)
-    logger.info("Claude responder listening on 127.0.0.1:%d (model %s, no tools)", port, responder.model)
+    try:
+        server = make_server(responder, token, socket_path)
+    except (ResponderError, OSError) as exc:
+        logger.error("Claude responder not started: %s", exc)
+        raise SystemExit(2)
+    logger.info("Claude responder listening on %s (model %s, no tools)", socket_path, responder.model)
     server.serve_forever()
 
 

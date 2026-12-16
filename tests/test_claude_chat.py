@@ -1,7 +1,7 @@
 """/chat with the Jetson's Claude (family-group S4-S5): the bot side and the host responder."""
-import http.client
 import json
 import os
+import re
 import stat
 import subprocess
 import threading
@@ -113,30 +113,33 @@ def test_chat_worker_runs_jobs_in_the_background_and_bounds_the_queue():
     assert done == [1, 2]
 
 
-def test_claude_client_posts_with_the_token(tmp_path, monkeypatch):
-    token_file = tmp_path / "t"
-    token_file.write_text(TOKEN + "\n")
-    calls = []
-
-    class Resp:
-        status_code = 200
-
-        @staticmethod
-        def json():
-            return {"answer": "hola"}
-
-    def post(url, json=None, headers=None, timeout=None):
-        calls.append((url, json, headers))
-        return Resp()
-    monkeypatch.setattr(tb.requests, "post", post)
-    client = tb.ClaudeClient("http://127.0.0.1:8790/ask", token_file)
-    assert client("q", "ctx", "Ana") == "hola"
-    assert calls[0][2][cr.TOKEN_HEADER] == TOKEN and calls[0][1] == {"question": "q", "context": "ctx", "asker": "Ana"}
+def test_claude_client_reaches_the_responder_over_its_socket(tmp_path):
+    srv, sock = serve(tmp_path)
+    try:
+        client = tb.ClaudeClient(sock, token_file(tmp_path))
+        assert client("hola", "ctx", "Ana") == "Hola, todo bien."
+        assert tb.ClaudeClient(sock, token_file(tmp_path, "wrong-token-0123456789abcdef00"))("hola", "", "Ana") is None
+    finally:
+        stop(srv)
 
 
-def test_claude_client_is_none_without_a_token_file(tmp_path):
-    assert tb.ClaudeClient.from_env({"SARI_CLAUDE_URL": "http://127.0.0.1:1/ask",
-                                     "SARI_CLAUDE_TOKEN_FILE": str(tmp_path / "missing")}) is None
+def test_claude_client_without_a_responder_returns_none(tmp_path):
+    assert tb.ClaudeClient(str(tmp_path / "none.sock"), token_file(tmp_path))("hola", "", "Ana") is None
+
+
+def test_chat_is_off_unless_the_deploy_enabled_it(tmp_path):
+    env = {"SARI_CLAUDE_SOCKET": str(tmp_path / "c.sock"), "SARI_CLAUDE_TOKEN_FILE": str(token_file(tmp_path))}
+    assert tb.ClaudeClient.from_env(env) is None
+    assert tb.ClaudeClient.from_env({**env, "SARI_CLAUDE_CHAT": "0"}) is None
+    assert isinstance(tb.ClaudeClient.from_env({**env, "SARI_CLAUDE_CHAT": "1"}), tb.ClaudeClient)
+    missing = {**env, "SARI_CLAUDE_CHAT": "1", "SARI_CLAUDE_TOKEN_FILE": str(tmp_path / "missing")}
+    assert tb.ClaudeClient.from_env(missing) is None
+
+
+def test_chat_question_may_start_on_a_new_line(group_nodes):  # noqa: F811
+    api, ask = FakeApi(), Asker()
+    chat_bot(group_nodes, api, ask).handle_update(chat_msg("/chat\n¿están funcionando?"))
+    assert [c[0] for c in ask.calls] == ["¿están funcionando?"]
 
 
 # -- S4 responder: Claude runs with no tools -------------------------------------------------------
@@ -228,18 +231,42 @@ def test_one_answer_at_a_time(tmp_path):
     first.join(5)
 
 
-# -- S5 responder HTTP server ----------------------------------------------------------------------
-@pytest.fixture
-def server(tmp_path):
-    srv = cr.make_server(responder(tmp_path, FakeRun()), TOKEN, port=0)
+# -- S5 responder HTTP server on a private Unix socket ----------------------------------------------
+def run_dir(tmp_path):
+    d = tmp_path / "run"
+    d.mkdir(mode=0o700, exist_ok=True)
+    d.chmod(0o700)
+    return d
+
+
+def token_file(tmp_path, value=TOKEN):
+    path = tmp_path / f"tok-{len(value)}-{value[:4]}"
+    path.write_text(value + "\n")
+    path.chmod(0o600)
+    return path
+
+
+def serve(tmp_path, run=None):
+    sock = str(run_dir(tmp_path) / "claude.sock")
+    srv = cr.make_server(responder(tmp_path, run or FakeRun()), TOKEN, sock)
     threading.Thread(target=srv.serve_forever, daemon=True).start()
-    yield srv
+    return srv, sock
+
+
+def stop(srv):
     srv.shutdown()
     srv.server_close()
 
 
-def call(srv, method="POST", body=None, token=TOKEN, raw=None):
-    conn = http.client.HTTPConnection("127.0.0.1", srv.server_address[1], timeout=5)
+@pytest.fixture
+def server(tmp_path):
+    srv, sock = serve(tmp_path)
+    yield sock
+    stop(srv)
+
+
+def call(sock, method="POST", body=None, token=TOKEN, raw=None):
+    conn = cr.UnixHTTPConnection(sock, timeout=5)
     headers = {"Content-Type": "application/json"}
     if token:
         headers[cr.TOKEN_HEADER] = token
@@ -267,9 +294,36 @@ def test_server_rejects_bad_requests(server):
     assert call(server, raw=b"x" * (cr.MAX_BODY + 1))[0] == 413
 
 
-def test_server_only_binds_loopback(tmp_path):
-    with pytest.raises(ValueError):
-        cr.make_server(responder(tmp_path, FakeRun()), TOKEN, bind="0.0.0.0", port=0)
+def test_socket_is_private(server):
+    assert stat.S_IMODE(os.stat(server).st_mode) == 0o600 and stat.S_ISSOCK(os.stat(server).st_mode)
+
+
+def test_server_refuses_a_directory_others_can_enter(tmp_path):
+    shared = tmp_path / "shared"
+    shared.mkdir()
+    shared.chmod(0o755)
+    with pytest.raises(cr.ResponderError):
+        cr.make_server(responder(tmp_path, FakeRun()), TOKEN, str(shared / "claude.sock"))
+
+
+def test_server_replaces_a_stale_socket_but_never_a_file(tmp_path):
+    srv, sock = serve(tmp_path)
+    stop(srv)  # leaves the socket file behind, like a crash
+    srv, sock = serve(tmp_path)
+    stop(srv)
+    other = run_dir(tmp_path) / "notes.txt"
+    other.write_text("keep")
+    with pytest.raises(cr.ResponderError):
+        cr.make_server(responder(tmp_path, FakeRun()), TOKEN, str(other))
+    assert other.read_text() == "keep"
+
+
+def test_idle_connections_time_out(tmp_path):
+    srv, _ = serve(tmp_path)
+    try:
+        assert 0 < srv.RequestHandlerClass.timeout <= 15
+    finally:
+        stop(srv)
 
 
 def test_token_file_must_be_private_and_long(tmp_path):
@@ -291,51 +345,101 @@ def deploy_sandbox(tmp_path):
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
     log = tmp_path / "calls.log"
-    for tool in ("docker", "flock", "nohup"):
+    fakes = {
+        "docker": f'echo "docker $@ chat=$EYES_CLAUDE_CHAT run=$EYES_CLAUDE_RUN_DIR" >> "{log}"',
+        # flock -n <lock> true is how the script asks whether the responder holds the lock
+        "flock": f'echo "flock $@" >> "{log}"; [ "$FAKE_LOCK_HELD" = 1 ] && [ "$3" = true ] && exit 1; exit 0',
+        "nohup": f'echo "nohup $@" >> "{log}"; exec sleep 3',
+    }
+    for tool, body in fakes.items():
         fake = bin_dir / tool
-        fake.write_text(f'#!/bin/sh\necho "{tool} $@" >> "{log}"\n')
+        fake.write_text(f"#!/bin/sh\n{body}\n")
         fake.chmod(0o755)
     nodes = tmp_path / "nodes"
     nodes.mkdir()
     (nodes / "Cam1.env").write_text("JETSON_NODE_ID=Cam1\n")
     (nodes / "Cam1.env").chmod(0o600)
-    env = {**os.environ, "PATH": f"{bin_dir}:{os.environ['PATH']}", "EYES_NODES_DIR": str(nodes),
+    env = {**os.environ, "PATH": f"{bin_dir}:{os.environ['PATH']}", "EYES_NODES_DIR": str(nodes), "HOME": str(tmp_path),
            "EYES_CLAUDE_TOKEN_FILE": str(tmp_path / "claude-responder.token"),
            "EYES_CLAUDE_OAUTH_FILE": str(tmp_path / "claude-oauth.token"), "EYES_STATE_DIR": str(tmp_path / "state")}
     return tmp_path, log, env
 
 
-def test_bot_script_creates_a_private_responder_token(deploy_sandbox):
+def hold_lock(tmp):
+    """The lock file a running responder leaves in its state folder (the fake flock reports it held)."""
+    state = tmp / "state"
+    state.mkdir(mode=0o700, exist_ok=True)
+    (state / "claude-responder.lock").touch()
+
+
+def script(name, env, *args):
+    return subprocess.run(["bash", str(ROOT / "deploy" / name), *args], env=env, capture_output=True, text=True,
+                          timeout=20)
+
+
+def test_bot_script_creates_a_private_token_and_run_dir(deploy_sandbox):
     tmp, log, env = deploy_sandbox
-    result = subprocess.run(["bash", str(ROOT / "deploy" / "eyes-bot.sh"), "up"], env=env, capture_output=True,
-                            text=True, timeout=20)
+    result = script("eyes-bot.sh", env, "up")
     assert result.returncode == 0, result.stderr
     token = tmp / "claude-responder.token"
     assert stat.S_IMODE(token.stat().st_mode) == 0o600 and len(token.read_text().strip()) >= 32
     assert token.read_text().strip() not in result.stdout + result.stderr
+    assert stat.S_IMODE((tmp / "state" / "run").stat().st_mode) == 0o700
     before = token.read_text()
-    subprocess.run(["bash", str(ROOT / "deploy" / "eyes-bot.sh"), "up"], env=env, capture_output=True, timeout=20)
+    script("eyes-bot.sh", env, "up")
     assert token.read_text() == before  # never rotated behind the responder's back
 
 
-def test_bot_compose_mounts_the_token_read_only():
-    text = (ROOT / "deploy" / "docker-compose.bot.yml").read_text()
-    assert "SARI_CLAUDE_URL=http://127.0.0.1:" in text and "/run/sari/claude.token:ro" in text
-
-
-def test_responder_script_starts_once_with_flock(deploy_sandbox):
+def test_bot_offers_chat_only_when_the_responder_runs(deploy_sandbox):
     tmp, log, env = deploy_sandbox
-    script = ROOT / "deploy" / "claude-responder.sh"
-    assert os.access(script, os.X_OK)
-    result = subprocess.run(["bash", str(script), "start"], env=env, capture_output=True, text=True, timeout=20)
+    result = script("eyes-bot.sh", env, "up")
+    assert "chat=0" in log.read_text() and "/chat" in result.stderr
+    log.unlink()
+    hold_lock(tmp)
+    script("eyes-bot.sh", {**env, "FAKE_LOCK_HELD": "1"}, "up")
+    assert "chat=1" in log.read_text()
+
+
+def test_bot_compose_mounts_the_socket_dir_and_token_read_only():
+    text = (ROOT / "deploy" / "docker-compose.bot.yml").read_text()
+    assert "SARI_CLAUDE_SOCKET=/run/sari-claude/claude.sock" in text and "/run/sari-claude:ro" in text
+    assert "/run/sari/claude.token:ro" in text and "SARI_CLAUDE_CHAT=${EYES_CLAUDE_CHAT:-0}" in text
+    assert "8790" not in text
+
+
+def test_responder_script_runs_python_under_the_lock_without_forking(deploy_sandbox):
+    tmp, log, env = deploy_sandbox
+    script_path = ROOT / "deploy" / "claude-responder.sh"
+    assert os.access(script_path, os.X_OK)
+    result = script("claude-responder.sh", env, "start")
     assert result.returncode == 0, result.stderr
-    for _ in range(100):  # the script starts it in the background
-        if log.exists():
-            break
-        threading.Event().wait(0.05)
     calls = log.read_text()
-    assert "flock -n" in calls and "sari_eyes.claude_responder" in calls
+    assert re.search(r"nohup flock -n -F \S+ python3 -m sari_eyes\.claude_responder", calls)
     assert stat.S_IMODE((tmp / "claude-responder.token").stat().st_mode) == 0o600
+
+
+def test_responder_script_start_is_a_no_op_while_running(deploy_sandbox):
+    tmp, log, env = deploy_sandbox
+    hold_lock(tmp)
+    result = script("claude-responder.sh", {**env, "FAKE_LOCK_HELD": "1"}, "start")
+    assert result.returncode == 0 and "already running" in result.stdout
+    assert "nohup" not in (log.read_text() if log.exists() else "")
+    assert script("claude-responder.sh", {**env, "FAKE_LOCK_HELD": "1"}, "status").returncode == 0
+    assert script("claude-responder.sh", env, "status").returncode == 3
+
+
+def test_responder_script_stop_kills_only_the_responder(deploy_sandbox):
+    tmp, _, env = deploy_sandbox
+    state = tmp / "state"
+    state.mkdir(mode=0o700)
+    other = subprocess.Popen(["sleep", "30"])  # a pid that is not the responder
+    try:
+        (state / "claude-responder.pid").write_text(str(other.pid))
+        result = script("claude-responder.sh", env, "stop")
+        assert result.returncode == 0 and other.poll() is None
+    finally:
+        other.kill()
+        other.wait()
 
 
 def test_responder_script_refuses_a_shared_oauth_file(deploy_sandbox):
@@ -343,17 +447,14 @@ def test_responder_script_refuses_a_shared_oauth_file(deploy_sandbox):
     oauth = tmp / "claude-oauth.token"
     oauth.write_text("x" * 40)
     oauth.chmod(0o644)
-    result = subprocess.run(["bash", str(ROOT / "deploy" / "claude-responder.sh"), "start"], env=env,
-                            capture_output=True, text=True, timeout=20)
+    result = script("claude-responder.sh", env, "start")
     assert result.returncode == 1 and "chmod 600" in result.stderr
     assert "x" * 40 not in result.stdout + result.stderr
 
 
 def test_responder_script_usage(deploy_sandbox):
     _, _, env = deploy_sandbox
-    result = subprocess.run(["bash", str(ROOT / "deploy" / "claude-responder.sh")], env=env, capture_output=True,
-                            text=True, timeout=20)
-    assert result.returncode == 2
+    assert script("claude-responder.sh", env).returncode == 2
 
 
 def test_chat_is_in_the_menu_only_with_a_responder(tmp_path):

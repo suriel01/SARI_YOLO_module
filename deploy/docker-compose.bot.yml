@@ -17,8 +17,10 @@ services:
       - EYES_NODES_HOST=127.0.0.1
       - HOME=/tmp
       - PYTHONPATH=/app
-      # /chat: the host Claude responder (deploy/claude-responder.sh) on the loopback interface.
-      - SARI_CLAUDE_URL=http://127.0.0.1:8790/ask
+      # /chat: the host Claude responder (deploy/claude-responder.sh) on a Unix socket in a 0700 folder
+      # of the host user; eyes-bot.sh sets EYES_CLAUDE_CHAT=1 only when the responder runs.
+      - SARI_CLAUDE_CHAT=${EYES_CLAUDE_CHAT:-0}
+      - SARI_CLAUDE_SOCKET=/run/sari-claude/claude.sock
       - SARI_CLAUDE_TOKEN_FILE=/run/sari/claude.token
     working_dir: /app
     read_only: true
@@ -31,3 +33,4 @@ services:
     volumes:
       - ${EYES_NODES_DIR:-./nodes}:/nodes:ro
       - ${EYES_CLAUDE_TOKEN_FILE:?run deploy/eyes-bot.sh}:/run/sari/claude.token:ro
+      - ${EYES_CLAUDE_RUN_DIR:?run deploy/eyes-bot.sh}:/run/sari-claude:ro

@@ -6,13 +6,15 @@ chat ids (TELEGRAM_CHAT_ID, one or a comma-separated list), which every node mus
 those chats, replies in the chat that asked, and never runs a physical action.
 
 /chat relays a question and the current /status text to the host Claude responder
-(sari_eyes.claude_responder, SARI_CLAUDE_URL + SARI_CLAUDE_TOKEN_FILE); without them /chat is not offered.
+(sari_eyes.claude_responder) over its Unix socket. It is offered only when deploy/eyes-bot.sh found the
+responder running (SARI_CLAUDE_CHAT=1, SARI_CLAUDE_SOCKET, SARI_CLAUDE_TOKEN_FILE).
 
 Telegram allows one getUpdates poller per bot token: while this bot runs, the brain's Telegram polling
 (TELEGRAM_POLLING_ENABLED) for the same token must be off, or both get HTTP 409.
 """
 from __future__ import annotations
 
+import http.client
 import json
 import logging
 import os
@@ -28,6 +30,7 @@ import requests
 
 from .claude_responder import MAX_QUESTION, TIMEOUT_S as CLAUDE_TIMEOUT_S
 from .claude_responder import TOKEN_HEADER as CLAUDE_TOKEN_HEADER
+from .claude_responder import UnixHTTPConnection
 from .config import ConfigError, parse_chat_ids
 from .stream import TOKEN_HEADER
 
@@ -267,38 +270,46 @@ class ChatWorker:
 
 
 class ClaudeClient:
-    """Posts a /chat question to the host Claude responder; None when there is no answer."""
+    """Posts a /chat question to the host Claude responder over its Unix socket; None when there is no answer."""
 
-    def __init__(self, url: str, token_file) -> None:
-        self.url = url
+    def __init__(self, socket_path, token_file) -> None:
+        self.socket_path = str(socket_path)
         self.token_file = Path(token_file)
 
     @classmethod
     def from_env(cls, env) -> Optional["ClaudeClient"]:
-        url, token_file = env.get("SARI_CLAUDE_URL"), env.get("SARI_CLAUDE_TOKEN_FILE")
-        if not url or not token_file:
-            return None
-        if not re.fullmatch(r"http://(127\.0\.0\.1|localhost|\[::1\]):[0-9]{1,5}/ask", url):
-            logger.error("/chat disabled: SARI_CLAUDE_URL must be http://127.0.0.1:<port>/ask")
+        if env.get("SARI_CLAUDE_CHAT") != "1":
+            return None  # deploy/eyes-bot.sh turns /chat on only when the responder runs
+        socket_path, token_file = env.get("SARI_CLAUDE_SOCKET"), env.get("SARI_CLAUDE_TOKEN_FILE")
+        if not socket_path or not token_file:
+            logger.error("/chat disabled: SARI_CLAUDE_SOCKET and SARI_CLAUDE_TOKEN_FILE are required")
             return None
         if not Path(token_file).is_file():
             logger.warning("/chat disabled: the Claude responder token file is missing")
             return None
-        return cls(url, token_file)
+        return cls(socket_path, token_file)
 
     def __call__(self, question: str, context: str, asker: str) -> Optional[str]:
+        body = json.dumps({"question": question, "context": context, "asker": asker}).encode()
+        conn = None
         try:
             token = self.token_file.read_text(encoding="utf-8").strip()
-            r = requests.post(self.url, json={"question": question, "context": context, "asker": asker},
-                              headers={CLAUDE_TOKEN_HEADER: token}, timeout=CLAUDE_TIMEOUT_S + 15)
-        except (OSError, requests.RequestException) as exc:
+            conn = UnixHTTPConnection(self.socket_path, timeout=CLAUDE_TIMEOUT_S + 15)
+            conn.request("POST", "/ask", body=body,
+                         headers={"Content-Type": "application/json", CLAUDE_TOKEN_HEADER: token})
+            resp = conn.getresponse()
+            status, payload = resp.status, resp.read(64 * 1024)
+        except (OSError, http.client.HTTPException) as exc:
             logger.warning("Claude responder unreachable: %s", type(exc).__name__)
             return None
-        if r.status_code != 200:
-            logger.warning("Claude responder answered HTTP %s", r.status_code)
+        finally:
+            if conn is not None:
+                conn.close()
+        if status != 200:
+            logger.warning("Claude responder answered HTTP %s", status)
             return None
         try:
-            answer = r.json().get("answer")
+            answer = json.loads(payload).get("answer")
         except (ValueError, AttributeError):
             return None
         return answer if isinstance(answer, str) and answer.strip() else None
@@ -404,8 +415,9 @@ class CommandBot:
         if arrived - float(message.get("date") or 0) > MAX_MESSAGE_AGE_S:
             logger.info("Ignored a command sent while the bot was offline")
             return
-        head, _, arg = text.partition(" ")
-        command, _, addressee = head[1:].partition("@")
+        parts = re.match(r"/(\S*)\s*(.*)", text, re.S)
+        head, arg = parts.group(1), parts.group(2)
+        command, _, addressee = head.partition("@")
         command = command.lower()
         if addressee and self.username and addressee.lower() != self.username.lower():
             return  # /status@OtherBot is for another bot in the same group
