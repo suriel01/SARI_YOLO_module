@@ -92,13 +92,13 @@ class FakeDetector:
         return self.dets
 
 
-def make_node(monkeypatch, tmp_path):
+def make_node(monkeypatch, tmp_path, **env):
     import numpy as np
     from conftest import base_env
     from sari_eyes.config import load_settings
     from sari_eyes.detector import Detection
     monkeypatch.setenv("ALERT_QUEUE_DIR", str(tmp_path / "q"))
-    node = app.EyesNode(load_settings(base_env()))
+    node = app.EyesNode(load_settings(base_env(**env)))
     node.ptz = mock.Mock()
     node.dispatcher = mock.Mock()
     xs = np.linspace(0, 255, 640, dtype=np.float32)
@@ -108,7 +108,8 @@ def make_node(monkeypatch, tmp_path):
 
 
 def test_process_tracks_target_and_alerts_once_after_five_seconds(monkeypatch, tmp_path):
-    node, frame, person = make_node(monkeypatch, tmp_path)
+    node, frame, person = make_node(monkeypatch, tmp_path, PTZ_AUTO_TRACKING_ALLOWED="true")
+    node.state.set_tracking(True)
     for second in range(6):
         frame[0, 0, 0] = second  # live sensor: frames are never bit-identical
         node.process(frame.copy(), FakeDetector([person]), now=float(second))
@@ -154,3 +155,50 @@ def test_safe_process_survives_a_failing_frame(monkeypatch, tmp_path, caplog):
     with caplog.at_level(logging.ERROR):
         assert node.safe_process(frame, None) == 0
     assert "frame processing failed" in caplog.text.lower()
+
+
+# --- S1 safe PTZ defaults ------------------------------------------------------------------------
+def handle_with(ctx, topic, payload, **kw):
+    return app.handle_command(topic, json.dumps(payload).encode(), T, ctx.state, ctx.ptz, ctx.manual, **kw)
+
+
+def test_node_boots_with_auto_tracking_off(monkeypatch, tmp_path):
+    node, frame, person = make_node(monkeypatch, tmp_path)
+    assert node.state.tracking_enabled is False
+    node.process(frame, FakeDetector([person]), now=0.0)
+    node.ptz.move.assert_not_called()
+
+
+def test_tracking_cannot_be_enabled_when_not_allowed(ctx, caplog):
+    ctx.state.set_tracking(False)
+    with caplog.at_level(logging.WARNING):
+        assert handle_with(ctx, T.tracking, {"enabled": True}) is False
+    assert ctx.state.tracking_enabled is False
+    assert "PTZ_AUTO_TRACKING_ALLOWED" in caplog.text
+
+
+def test_retained_message_never_enables_tracking(ctx):
+    ctx.state.set_tracking(False)
+    assert handle_with(ctx, T.tracking, {"enabled": True}, retained=True, auto_tracking_allowed=True) is False
+    assert handle_with(ctx, T.config, {"ptz_tracking": True}, retained=True, auto_tracking_allowed=True) is False
+    assert ctx.state.tracking_enabled is False
+
+
+def test_live_command_enables_tracking_when_allowed(ctx):
+    ctx.state.set_tracking(False)
+    assert handle_with(ctx, T.tracking, {"enabled": True}, auto_tracking_allowed=True) is True
+    assert ctx.state.tracking_enabled is True
+
+
+def test_retained_disable_and_other_settings_still_apply(ctx):
+    assert handle_with(ctx, T.tracking, {"enabled": False}, retained=True) is True
+    assert ctx.state.tracking_enabled is False
+    assert handle_with(ctx, T.config, {"yolo_confidence": 0.5, "ptz_tracking": True}, retained=True) is True
+    assert ctx.state.confidence_threshold == 0.5 and ctx.state.tracking_enabled is False
+
+
+def test_track_never_moves_when_settings_disallow(monkeypatch, tmp_path):
+    node, frame, person = make_node(monkeypatch, tmp_path)
+    node.state.set_tracking(True)  # even if state says on, the setting is the hard gate
+    node.process(frame, FakeDetector([person]), now=0.0)
+    node.ptz.move.assert_not_called()

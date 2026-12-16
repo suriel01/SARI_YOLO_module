@@ -6,7 +6,7 @@ from typing import Tuple
 
 
 class NodeState:
-    def __init__(self, tracking: bool = True, confidence: float = 0.70) -> None:
+    def __init__(self, tracking: bool = False, confidence: float = 0.70) -> None:
         self._lock = threading.Lock()
         self._tracking = tracking
         self._confidence = confidence

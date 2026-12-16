@@ -157,3 +157,17 @@ def test_docs_never_write_credential_values():
             if pattern.search(line):
                 offenders.append(f"{path.name}:{n}")
     assert offenders == []
+
+
+def test_auto_tracking_is_disallowed_by_default():
+    assert load_settings(base_env()).ptz_auto_tracking_allowed is False
+
+
+@pytest.mark.parametrize("raw,expected", [("true", True), ("TRUE", True), ("1", True), ("false", False), ("0", False)])
+def test_auto_tracking_flag_parses_booleans(raw, expected):
+    assert load_settings(base_env(PTZ_AUTO_TRACKING_ALLOWED=raw)).ptz_auto_tracking_allowed is expected
+
+
+def test_auto_tracking_flag_rejects_garbage():
+    with pytest.raises(ConfigError, match="PTZ_AUTO_TRACKING_ALLOWED"):
+        load_settings(base_env(PTZ_AUTO_TRACKING_ALLOWED="maybe"))

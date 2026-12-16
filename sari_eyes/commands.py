@@ -99,8 +99,7 @@ def parse_config(payload: dict) -> dict:
             if not CONFIDENCE_MIN <= value <= CONFIDENCE_MAX:
                 raise CommandError(f"{key} must be within {CONFIDENCE_MIN}-{CONFIDENCE_MAX}")
             changes["yolo_confidence"] = value
-    for key in ("ptz_tracking", "active"):
-        if key in payload:
-            changes["tracking"] = _bool(payload, key)
-            break
+    # Only the explicit key toggles tracking; the legacy "active" alias could re-enable camera moves.
+    if "ptz_tracking" in payload:
+        changes["tracking"] = _bool(payload, "ptz_tracking")
     return changes

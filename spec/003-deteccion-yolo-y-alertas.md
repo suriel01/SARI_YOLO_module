@@ -75,7 +75,8 @@ Todas las rutas exigen el token `EYES_STREAM_TOKEN` (mín. 16 caracteres) en la 
   }
   ```
 - **Comportamiento**:
-  - `enabled: true` — Activa el bucle automático de seguimiento continuo y centrado en la persona detectada por YOLO.
+  - El nodo arranca con el seguimiento automático **apagado**. La cámara no se mueve sola salvo que el propietario lo habilite con `PTZ_AUTO_TRACKING_ALLOWED=true` en el entorno del nodo.
+  - `enabled: true` — Con `PTZ_AUTO_TRACKING_ALLOWED=true`, activa el bucle automático de seguimiento continuo y centrado en la persona detectada por YOLO. Se ignora (y se registra) si el permiso está apagado o si el mensaje es retenido (`retain`): un mensaje retenido nunca mueve la cámara.
   - `enabled: false` — Pausa inmediatamente el seguimiento PTZ y detiene los motores. La cámara mantiene la posición fija actual o la seleccionada manualmente por el operador táctico, manteniendo la inferencia YOLO y streaming activos.
 
 ### 5.2 Comandos de Movimiento Manual PTZ (D-Pad / Click & Drag / Zoom)
@@ -113,4 +114,4 @@ Todas las rutas exigen el token `EYES_STREAM_TOKEN` (mín. 16 caracteres) en la 
   }
   ```
 - **Acción**: Permite ajustar en caliente el umbral de confianza YOLO (`confidence_threshold` o `yolo_confidence`) o pausar tracking sin reiniciar el contenedor.
-- **Validación**: el umbral debe estar en `0.25–0.9`; los flags de tracking deben ser booleanos reales. Un campo inválido rechaza el mensaje completo.
+- **Validación**: el umbral debe estar en `0.25–0.9`; los flags de tracking deben ser booleanos reales. Un campo inválido rechaza el mensaje completo. Solo `ptz_tracking` controla el seguimiento; el alias antiguo `active` ya no lo activa. Activar el seguimiento por `config` sigue las mismas reglas que el tópico `tracking`.

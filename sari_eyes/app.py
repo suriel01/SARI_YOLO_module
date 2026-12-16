@@ -35,8 +35,13 @@ PREVIEW_WIDTH = 1280
 
 
 def handle_command(topic: str, raw: bytes, topics: mqtt_transport.Topics, state: NodeState,
-                   ptz: HikvisionPTZ, manual: ManualPtz) -> bool:
-    """Validate and apply one MQTT command. Returns True when it was applied."""
+                   ptz: HikvisionPTZ, manual: ManualPtz, *, retained: bool = False,
+                   auto_tracking_allowed: bool = False) -> bool:
+    """Validate and apply one MQTT command. Returns True when something was applied.
+
+    Auto-tracking moves the camera, so it is only enabled by a live (non-retained) command and only
+    when the node allows it (PTZ_AUTO_TRACKING_ALLOWED). Disabling is always accepted.
+    """
     try:
         payload = commands.decode(raw)
         if topic == topics.ptz:
@@ -55,6 +60,16 @@ def handle_command(topic: str, raw: bytes, topics: mqtt_transport.Topics, state:
         return False
     except Exception:
         logger.exception("Command on %s failed", topic)
+        return False
+
+    if changes.get("tracking") is True:
+        if not auto_tracking_allowed:
+            logger.warning("Auto-tracking enable on %s ignored: PTZ_AUTO_TRACKING_ALLOWED is false", topic)
+            changes.pop("tracking")
+        elif retained:
+            logger.warning("Auto-tracking enable on %s ignored: retained messages never move the camera", topic)
+            changes.pop("tracking")
+    if not changes:
         return False
 
     if "yolo_confidence" in changes:
@@ -94,7 +109,7 @@ def build_dispatcher(settings: Settings) -> AlertDispatcher:
 class EyesNode:
     def __init__(self, settings: Settings) -> None:
         self.settings = settings
-        self.state = NodeState(tracking=True, confidence=settings.confidence_threshold)
+        self.state = NodeState(tracking=False, confidence=settings.confidence_threshold)
         self.frames = FrameBuffer()
         self.dispatcher = build_dispatcher(settings)
         self.tamper = TamperDetector()
@@ -125,7 +140,7 @@ class EyesNode:
             self._moving = False
 
     def _track(self, target, cx: int, cy: int, now: float) -> None:
-        if target is None or not self.state.tracking_enabled:
+        if target is None or not self.settings.ptz_auto_tracking_allowed or not self.state.tracking_enabled:
             self._stop_if_moving()
             return
         pan, tilt = tracking_speed(*target.center, cx, cy)
@@ -188,7 +203,9 @@ class EyesNode:
         self.frames.set(waiting_frame("CONNECTING TO CAMERA..."))
         mqtt_transport.CommandListener(
             self.settings,
-            lambda topic, raw: handle_command(topic, raw, self.topics, self.state, self.ptz, self.manual),
+            lambda topic, raw, retained=False: handle_command(
+                topic, raw, self.topics, self.state, self.ptz, self.manual, retained=retained,
+                auto_tracking_allowed=self.settings.ptz_auto_tracking_allowed),
         ).start()
         start_stream_safely(self.settings, self.frames)
         self.dispatcher.start()

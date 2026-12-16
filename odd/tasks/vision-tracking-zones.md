@@ -1,0 +1,50 @@
+# Feature: vision-tracking-zones (Phase D, vision half)
+
+Objective: safe PTZ defaults, an object tracker, per-camera zones/lines/loitering pushed by the brain, and a go2rtc video source, without the camera moving on its own.
+Branch: `feat/vision-tracking-zones` (off `chore/eyes-hardening`, PR #1). Delivery: one commit per unit; push and PR are the owner's decisions. Runner: `.venv/bin/pytest -q`.
+
+## Specs
+
+- **S1 Safe PTZ (U1).**
+  - The owner's rule: "Do not move, zoom or refocus the camera unless the owner asks: automatic moves blurred the image before."
+  - The node boots with auto-tracking off.
+  - Auto-tracking can only move the camera when `PTZ_AUTO_TRACKING_ALLOWED=true` (default `false`).
+  - A retained MQTT message never enables tracking.
+  - The legacy `active` config alias no longer toggles tracking.
+- **S2 Tracker (U2).**
+  - Phase D: "Add a tracker (ByteTrack/BoT-SORT)".
+  - Detections carry a stable `track_id`.
+  - The tracker resets on stream reconnect and on any PTZ move.
+  - `lap` becomes a pinned runtime dependency, because Ultralytics otherwise pip-installs it at runtime.
+- **S3 Zone intake (U3).**
+  - Phase D: "polygon zones, line crossing and loitering (dwell time), configured per camera from the brain".
+  - Config on `sari/nodes/<id>/config` accepts validated `zones` in normalized coordinates.
+  - The whole message is rejected on any bad entry, and the swap is atomic.
+- **S4 Rule engine (U4).** Zone entry, line crossing and loitering per track produce alerts with `rule`, `zone_id`, `track_id`. Blocked on owner decisions (PTZ vs zones, siren semantics).
+- **S5 go2rtc source (U8).** Phase D: "Add go2rtc to restream RTSP once". Blocked on the container networking decision.
+
+## Tasks
+
+| ID | Specs | Route | Status | Commit |
+|----|-------|-------|--------|--------|
+| U1 | S1 | inline | done (15 tests RED→GREEN, 234 pass) | see git log |
+| U2 | S2 | inline | pending | |
+| U3 | S3 | inline | pending | |
+| U4 | S4 | inline | blocked (owner decisions) | |
+| U8 | S5 | inline | blocked (owner decision) | |
+
+## Log
+
+- L1 (2026-12-15) owner: "puedes conectarte por ssh a la jetson para seguir con el proyecto del modulo ojos?" then "lo que quiero hacer es que tu controles ambos proyectos" and chose to work in "~/SARI_YOLO_module" on the Jetson.
+- L2 Jetson state:
+  - `~/SARI_YOLO_module` is a symlink to `~/SARI`.
+  - Switched it from `main` (`edf1417`) to `chore/eyes-hardening` (`e338a7a`); the untracked `intrucciones.md` and `telemetry.log` are kept.
+  - Eyes is not running.
+  - `model_cache` already has `yolo26n.pt/.onnx/.engine`.
+  - Image `sari-modulo_ojo:latest` has no `lap` and no pytest.
+- L3 The read-only map (4 readers + synthesis) found one automatic camera mover, the per-frame tracker:
+  - it is on at boot;
+  - it is re-enabled by the retained `/tracking` and by the `active` alias;
+  - it is unaudited on the brain side.
+  - U1 closes the Eyes side. The brain side (`/ptz` and `/tracking` outside `execute_physical_tool`, retained publish, UI assuming tracking on) is a brain follow-up.
+- L4 `.env.example` cannot be read or edited by the agent (local deny rule). The owner adds `PTZ_AUTO_TRACKING_ALLOWED=false` there; README documents it.

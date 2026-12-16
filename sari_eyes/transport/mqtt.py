@@ -92,7 +92,7 @@ class CommandListener:
     Reconnects forever; a failing handler is logged and never stops the listener.
     """
 
-    def __init__(self, settings: Settings, handler: Callable[[str, bytes], object],
+    def __init__(self, settings: Settings, handler: Callable[[str, bytes, bool], object],
                  reconnect_delay_s: float = 5.0) -> None:
         self.settings = settings
         self.handler = handler
@@ -111,7 +111,7 @@ class CommandListener:
 
     def _on_message(self, client, userdata, msg):
         try:
-            self.handler(msg.topic, msg.payload)
+            self.handler(msg.topic, msg.payload, getattr(msg, "retain", 0) in (1, True))
         except Exception:
             logger.exception("Command handler failed for %s", msg.topic)
 

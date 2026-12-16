@@ -66,6 +66,22 @@ def as_float(env: Mapping[str, str], name: str, default: float) -> float:
         raise ConfigError(f"{name} must be a number") from None
 
 
+_TRUE = {"1", "true", "yes", "on"}
+_FALSE = {"0", "false", "no", "off"}
+
+
+def as_bool(env: Mapping[str, str], name: str, default: bool) -> bool:
+    raw = optional(env, name)
+    if raw is None:
+        return default
+    lowered = raw.lower()
+    if lowered in _TRUE:
+        return True
+    if lowered in _FALSE:
+        return False
+    raise ConfigError(f"{name} must be true or false")
+
+
 def _reject_legacy_names(env: Mapping[str, str]) -> None:
     for legacy, canonical in LEGACY_NAMES.items():
         if _value(env, legacy) is not None:
@@ -100,6 +116,8 @@ class Settings:
     node_ip: Optional[str] = None
     confidence_threshold: float = 0.70
     stream_port: int = 8080
+    # The camera never moves on its own unless the owner opts in (it blurred the image before).
+    ptz_auto_tracking_allowed: bool = False
 
     @property
     def rtsp_url(self) -> str:
@@ -143,4 +161,5 @@ def load_settings(env: Optional[Mapping[str, str]] = None) -> Settings:
         node_ip=optional(env, "JETSON_NODE_IP"),
         confidence_threshold=as_float(env, "CONFIDENCE_THRESHOLD", 0.70),
         stream_port=as_int(env, "STREAM_PORT", 8080),
+        ptz_auto_tracking_allowed=as_bool(env, "PTZ_AUTO_TRACKING_ALLOWED", False),
     )

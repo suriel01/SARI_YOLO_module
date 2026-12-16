@@ -77,7 +77,7 @@ def test_config_rejects_confidence_outside_band(value):
 
 def test_config_tracking_flags():
     assert parse_config({"ptz_tracking": False}) == {"tracking": False}
-    assert parse_config({"active": True}) == {"tracking": True}
+    assert parse_config({"active": True}) == {}  # legacy alias no longer toggles tracking (S1)
     with pytest.raises(CommandError):
         parse_config({"ptz_tracking": "no"})
 
