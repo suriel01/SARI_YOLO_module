@@ -59,3 +59,9 @@ Branch: `feat/camera-sources` (from `feat/vision-tracking-zones`). Delivery: ask
   - Authenticated `/snapshot` returns 200 with 960x1080 frames showing the DVR overlays "Camera 01".."04"; without the token it returns 401.
   - MQTT shows "connection refused", because the brain is down.
 - L5 2026-12-16, user: "si entiendo eso por ahora el cerebro se queda sin conexion pero quiero que lo ojos no dependan del cerebro y manden las alertas a telegram, quiero esa flesibilidad en mi sistema." This adds S7 / T6. The user also asked for remote access from outside the house; rootless Tailscale was installed on the laptop and the Jetson (not part of this repo).
+- L6 2026-12-16. The owner rotated the Telegram bot token and ran the provisioning script on the laptop; no secret was printed.
+  - All four nodes (DVR-Cam1..4) were recreated on image `sari-eyes:local` built from `b12a7a7`, with `ALERT_ROUTE=telegram`.
+  - Each node logged "running without the brain" and showed no MQTT attempts and no errors, at 11–15 FPS.
+  - The Telegram test message from DVR-Cam1 was delivered. The photo alert on a real detection is not yet observed.
+  - RAM is 5.6/7.6 GB.
+  - Remote access: rootless Tailscale; SSH to `sari-jetson` (<tailnet IP>) works through the tailnet, but only the LAN path has been tested.
