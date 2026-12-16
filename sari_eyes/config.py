@@ -10,7 +10,7 @@ import re
 import string
 from urllib.parse import quote
 from dataclasses import dataclass, field
-from typing import Mapping, Optional
+from typing import Mapping, Optional, Tuple
 
 
 class ConfigError(RuntimeError):
@@ -168,6 +168,17 @@ def _camera_aspect(env: Mapping[str, str]) -> Optional[float]:
     return width / height
 
 
+_CHAT_ID = re.compile(r"^-?[0-9]{1,20}$")
+
+
+def parse_chat_ids(raw: str) -> Tuple[str, ...]:
+    """TELEGRAM_CHAT_ID: one chat id or a comma-separated list (groups are negative); order kept, duplicates dropped."""
+    ids = [part.strip() for part in raw.split(",")]
+    if not ids or any(not _CHAT_ID.match(i) for i in ids):
+        raise ConfigError("TELEGRAM_CHAT_ID must be one chat id or a comma-separated list of chat ids (integers)")
+    return tuple(dict.fromkeys(ids))
+
+
 def _non_negative(env: Mapping[str, str], name: str, default: float) -> float:
     value = as_float(env, name, default)
     if value < 0:
@@ -183,7 +194,7 @@ class Settings:
     mqtt_user: Optional[str]
     mqtt_password: Optional[str] = field(repr=False)
     telegram_token: str = field(repr=False)
-    telegram_chat_id: str = field(repr=False)
+    telegram_chat_id: str = field(repr=False)  # the first of telegram_chat_ids
     node_key: Optional[str] = field(repr=False)
     cerebro_http_event_url: Optional[str]
     stream_token: str = field(repr=False)
@@ -206,6 +217,7 @@ class Settings:
     camera_ptz: bool = True
     camera_aspect: Optional[float] = None  # W/H the frames are stretched to; None keeps them as sent
     node_name: str = ""  # display name (JETSON_NODE_NAME); empty means the node id
+    telegram_chat_ids: Tuple[str, ...] = field(default=(), repr=False)  # every chat that gets alerts
     alert_route: str = "brain"
     telegram_min_interval_s: float = 60.0  # per event type, direct Telegram alerts only
 
@@ -223,6 +235,7 @@ def load_settings(env: Optional[Mapping[str, str]] = None) -> Settings:
     _reject_legacy_names(env)
 
     node_id = require(env, "JETSON_NODE_ID")
+    chat_ids = parse_chat_ids(require(env, "TELEGRAM_CHAT_ID"))
     alert_route = _choice(env, "ALERT_ROUTE", ALERT_ROUTES)
     brain = require if alert_route != "telegram" else optional  # a Telegram-only node needs no brain
     mqtt_user = brain(env, "MQTT_USER")
@@ -260,6 +273,7 @@ def load_settings(env: Optional[Mapping[str, str]] = None) -> Settings:
         camera_ptz=camera_ptz,
         camera_aspect=_camera_aspect(env),
         node_name=optional(env, "JETSON_NODE_NAME", node_id),
+        telegram_chat_ids=chat_ids,
         alert_route=alert_route,
         telegram_min_interval_s=_non_negative(env, "TELEGRAM_MIN_INTERVAL_S", 60.0),
         mqtt_host=brain(env, "MQTT_BROKER_HOST"),
@@ -267,7 +281,7 @@ def load_settings(env: Optional[Mapping[str, str]] = None) -> Settings:
         mqtt_user=mqtt_user,
         mqtt_password=brain(env, "MQTT_PASSWORD"),
         telegram_token=require(env, "TELEGRAM_BOT_TOKEN"),
-        telegram_chat_id=require(env, "TELEGRAM_CHAT_ID"),
+        telegram_chat_id=chat_ids[0],
         node_key=brain(env, "SARI_NODE_KEY"),
         cerebro_http_event_url=brain(env, "CEREBRO_HTTP_EVENT_URL"),
         stream_token=stream_token,

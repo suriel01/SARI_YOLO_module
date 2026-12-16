@@ -2,7 +2,8 @@
 
 Run it once per Jetson (``python3 -m sari_eyes.telegram_bot``, see deploy/eyes-bot.sh). It reads the
 node files in EYES_NODES_DIR (read-only): each node's stream port and token, plus the bot token and
-chat id, which every node must share. It only answers TELEGRAM_CHAT_ID and never runs a physical action.
+chat ids (TELEGRAM_CHAT_ID, one or a comma-separated list), which every node must share. It only answers
+those chats, replies in the chat that asked, and never runs a physical action.
 
 Telegram allows one getUpdates poller per bot token: while this bot runs, the brain's Telegram polling
 (TELEGRAM_POLLING_ENABLED) for the same token must be off, or both get HTTP 409.
@@ -20,7 +21,7 @@ from typing import Callable, List, NamedTuple, Optional, Tuple
 
 import requests
 
-from .config import ConfigError
+from .config import ConfigError, parse_chat_ids
 from .stream import TOKEN_HEADER
 
 logger = logging.getLogger("sari_eyes.telegram_bot")
@@ -37,7 +38,7 @@ MENU_RETRY_S = 600
 LOG_THROTTLE_S = 600
 MAX_ALBUM = 10  # Telegram's sendMediaGroup limit
 MAX_RETRY_AFTER_S = 30
-HELP = "Comandos: /status (estado) y /capture (fotos; /capture 2 para una cámara)."
+HELP = "Comandos: /status (estado), /capture (todas las cámaras) y {cams} (una cámara)."
 _NODE_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$")
 
 
@@ -53,9 +54,14 @@ class NodeEndpoint:
 @dataclass(frozen=True)
 class BotConfig:
     token: str = field(repr=False)
-    chat_id: str
+    chat_ids: Tuple[str, ...]
     nodes: Tuple[NodeEndpoint, ...]
     host: str = "127.0.0.1"
+
+    @property
+    def chat_id(self) -> str:
+        """The first (owner's) chat."""
+        return self.chat_ids[0]
 
 
 def _read_env_file(path: Path) -> dict:
@@ -94,14 +100,17 @@ def load_bot_config(nodes_dir, host: str = "127.0.0.1") -> BotConfig:
         if env.get("TELEGRAM_BOT_TOKEN"):
             tokens.add(env["TELEGRAM_BOT_TOKEN"])
         if env.get("TELEGRAM_CHAT_ID"):
-            chats.add(env["TELEGRAM_CHAT_ID"])
+            try:
+                chats.add(parse_chat_ids(env["TELEGRAM_CHAT_ID"]))
+            except ConfigError as exc:
+                raise ConfigError(f"{path.name}: {exc}") from None
     if not nodes:
         raise ConfigError(f"no node files (*.env) in {nodes_dir}")
     if len(tokens) != 1 or len(chats) != 1:
         raise ConfigError("every node file must carry the same TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID "
-                          f"(found {len(tokens)} token(s) and {len(chats)} chat id(s))")
+                          f"(found {len(tokens)} token(s) and {len(chats)} chat list(s))")
     nodes.sort(key=lambda n: n.node_id)
-    return BotConfig(token=tokens.pop(), chat_id=chats.pop(), nodes=tuple(nodes), host=host)
+    return BotConfig(token=tokens.pop(), chat_ids=chats.pop(), nodes=tuple(nodes), host=host)
 
 
 # -- Telegram transport ----------------------------------------------------------------------------
@@ -228,8 +237,13 @@ class CommandBot:
         """Clear old menus (they offered /start and /stop) and publish /status and /capture only."""
         for scope in ("default", "all_private_chats", "all_group_chats", "all_chat_administrators"):
             self.api.call("deleteMyCommands", {"scope": json.dumps({"type": scope})}, timeout=5)
+        return self.api.call("setMyCommands", {"commands": json.dumps(self.menu(), ensure_ascii=False)}, timeout=5).ok
+
+    def menu(self) -> list:
         commands = [{"command": c, "description": d} for c, d in COMMANDS]
-        return self.api.call("setMyCommands", {"commands": json.dumps(commands, ensure_ascii=False)}, timeout=5).ok
+        commands += [{"command": f"cam{i}", "description": f"Foto: {n.name}"[:256]}
+                     for i, n in enumerate(self.config.nodes, start=1)]
+        return commands[:100]  # Telegram's limit
 
     def maybe_setup_menu(self) -> bool:
         """Set the menu once; if Telegram was unreachable, try again every MENU_RETRY_S (never blocks polling long)."""
@@ -281,8 +295,10 @@ class CommandBot:
         text = (message.get("text") or "").strip()
         if not text.startswith("/"):
             return
-        if str((message.get("chat") or {}).get("id")) != self.config.chat_id:
-            logger.warning("Ignored a command from an unauthorized chat")
+        chat = str((message.get("chat") or {}).get("id"))
+        if chat not in self.config.chat_ids:
+            logger.warning("Ignored a command from unauthorized chat %s (add it to TELEGRAM_CHAT_ID to allow it)",
+                           chat if re.fullmatch(r"-?[0-9]{1,20}", chat) else "?")
             return
         arrived = self.clock() if received_at is None else received_at
         if arrived - float(message.get("date") or 0) > MAX_MESSAGE_AGE_S:
@@ -295,12 +311,19 @@ class CommandBot:
             return  # /status@OtherBot is for another bot in the same group
         if command in REMOVED_COMMANDS:
             return
+        cam = re.fullmatch(r"cam([0-9]{1,3})", command)
         if command == "status":
-            self._send_text(self.status_text())
+            self._send_text(chat, self.status_text())
         elif command == "capture":
-            self.capture(arg.strip())
+            self.capture(arg.strip(), chat)
+        elif cam and 1 <= int(cam.group(1)) <= len(self.config.nodes):
+            self.capture(cam.group(1), chat)
         else:
-            self._send_text(HELP)
+            self._send_text(chat, self.help_text())
+
+    def help_text(self) -> str:
+        cams = ", ".join(f"/cam{i}" for i in range(1, len(self.config.nodes) + 1))
+        return HELP.format(cams=cams)
 
     def _health(self, node: NodeEndpoint) -> Optional[dict]:
         try:
@@ -337,12 +360,13 @@ class CommandBot:
         lines.append(f"Jetson: RAM {mem} · {_value(host.get('temp_c'), ' °C')} · encendida {_duration(host.get('uptime_s'))}")
         return "\n".join(lines)
 
-    def capture(self, arg: str) -> None:
+    def capture(self, arg: str, chat: Optional[str] = None) -> None:
+        chat = chat or self.config.chat_id
         nodes: List[NodeEndpoint] = list(self.config.nodes)
         if arg:
             if not re.fullmatch(r"[0-9]{1,3}", arg) or not 1 <= int(arg) <= len(nodes):
                 listing = "\n".join(f"{i}. {n.name}" for i, n in enumerate(nodes, start=1))
-                self._send_text(f"Cámara no válida. Usa /capture o /capture <número>:\n{listing}")
+                self._send_text(chat, f"Cámara no válida. Usa /capture o /capture <número>:\n{listing}")
                 return
             nodes = [nodes[int(arg) - 1]]
         photos, missing = [], []
@@ -364,22 +388,22 @@ class CommandBot:
             batch = photos[start:start + MAX_ALBUM]
             if len(batch) == 1:
                 name, jpeg = batch[0]
-                result = self._send("sendPhoto", {"chat_id": self.config.chat_id, "caption": name},
+                result = self._send("sendPhoto", {"chat_id": chat, "caption": name},
                                     files={"photo": ("camera.jpg", jpeg, "image/jpeg")}, timeout=30)
             else:
                 media, files = [], {}
                 for i, (name, jpeg) in enumerate(batch):
                     media.append({"type": "photo", "media": f"attach://p{i}", "caption": name})
                     files[f"p{i}"] = (f"p{i}.jpg", jpeg, "image/jpeg")
-                result = self._send("sendMediaGroup", {"chat_id": self.config.chat_id,
+                result = self._send("sendMediaGroup", {"chat_id": chat,
                                                        "media": json.dumps(media, ensure_ascii=False)},
                                     files=files, timeout=60)
             if not result.ok:
                 failed.extend(name for name, _ in batch)
         if failed:
-            self._send_text("No pude enviar las fotos de: " + ", ".join(failed))
+            self._send_text(chat, "No pude enviar las fotos de: " + ", ".join(failed))
         if missing:
-            self._send_text("Sin imagen: " + ", ".join(missing))
+            self._send_text(chat, "Sin imagen: " + ", ".join(missing))
 
     def _send(self, method: str, data: dict, files: Optional[dict] = None, timeout: Optional[float] = None) -> ApiResult:
         """One retry after Telegram's 429 retry_after (capped), so a reply is not silently lost."""
@@ -389,8 +413,8 @@ class CommandBot:
             result = self.api.call(method, data, files=files, timeout=timeout)
         return result
 
-    def _send_text(self, text: str) -> None:
-        self._send("sendMessage", {"chat_id": self.config.chat_id, "text": text})
+    def _send_text(self, chat: str, text: str) -> None:
+        self._send("sendMessage", {"chat_id": chat, "text": text})
 
 
 def main() -> None:

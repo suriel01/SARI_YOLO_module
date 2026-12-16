@@ -133,25 +133,39 @@ class FanOutDispatcher:
             dispatcher.stop()
 
 
-def _telegram_dispatcher(settings: Settings, directory: str) -> AlertDispatcher:
+def _telegram_dispatcher(settings: Settings, directory: str, chat_id: str) -> AlertDispatcher:
     transport = TelegramAlertTransport(
         settings.node_id,
-        photo=lambda jpeg, text: send_photo(jpeg, text, token=settings.telegram_token, chat_id=settings.telegram_chat_id),
-        text=lambda text: send_message(text, token=settings.telegram_token, chat_id=settings.telegram_chat_id),
+        photo=lambda jpeg, text: send_photo(jpeg, text, token=settings.telegram_token, chat_id=chat_id),
+        text=lambda text: send_message(text, token=settings.telegram_token, chat_id=chat_id),
         min_interval_s=settings.telegram_min_interval_s,
     )
     return AlertDispatcher(DiskAlertQueue(directory), deliver=[transport], telegram=None, node_id=settings.node_id)
+
+
+def _telegram_dispatchers(settings: Settings, base: str) -> list:
+    """One queue per chat, so a chat that fails is retried alone (the first chat keeps the original folder)."""
+    chats = settings.telegram_chat_ids or (settings.telegram_chat_id,)
+    return [_telegram_dispatcher(settings, os.path.join(base, "telegram" if i == 0 else f"telegram_{chat}"), chat)
+            for i, chat in enumerate(chats)]
+
+
+def _send_text_to_all(settings: Settings, text: str) -> bool:
+    chats = settings.telegram_chat_ids or (settings.telegram_chat_id,)
+    results = [send_message(text, token=settings.telegram_token, chat_id=chat) for chat in chats]
+    return any(results)
 
 
 def build_dispatcher(settings: Settings):
     """ALERT_ROUTE: brain (default), telegram (no brain at all) or both (each with its own queue)."""
     base = os.environ.get("ALERT_QUEUE_DIR", "alert_queue")
     if settings.alert_route == "telegram":
-        return _telegram_dispatcher(settings, os.path.join(base, "telegram"))
+        telegram = _telegram_dispatchers(settings, base)
+        return telegram[0] if len(telegram) == 1 else FanOutDispatcher(telegram)
     brain = _brain_dispatcher(settings, base if settings.alert_route == "brain" else os.path.join(base, "brain"),
                               text_fallback=settings.alert_route == "brain")
     if settings.alert_route == "both":
-        return FanOutDispatcher([brain, _telegram_dispatcher(settings, os.path.join(base, "telegram"))])
+        return FanOutDispatcher([brain, *_telegram_dispatchers(settings, base)])
     return brain
 
 
@@ -163,7 +177,7 @@ def _brain_dispatcher(settings: Settings, directory: str, text_fallback: bool) -
             lambda p: mqtt_transport.publish_alert(settings, p),
         ],
         # With "both" the photo already went to Telegram, so no extra text when the brain is down.
-        telegram=(lambda text: send_message(text, token=settings.telegram_token, chat_id=settings.telegram_chat_id))
+        telegram=(lambda text: _send_text_to_all(settings, text))
         if text_fallback else None,
         node_id=settings.node_id,
     )

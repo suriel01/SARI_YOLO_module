@@ -137,7 +137,9 @@ def test_menu_offers_only_status_and_capture(nodes_dir):
     sets = api.sent("setMyCommands")
     assert len(sets) == 1
     commands = json.loads(sets[0][1]["commands"])
-    assert [c["command"] for c in commands] == ["status", "capture"]
+    names = [c["command"] for c in commands]
+    assert names == ["status", "capture", "cam1", "cam2"]  # family-group S3 added one command per camera
+    assert "start" not in names and "stop" not in names
     assert all(c["description"] for c in commands)
     assert len(api.sent("deleteMyCommands")) >= 1  # old menus (with /start, /stop) are cleared first
 
