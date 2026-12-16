@@ -35,6 +35,8 @@ logger = logging.getLogger("sari_eyes")
 CAMERA_ID = "PTZ_1"
 PTZ_COOLDOWN_S = 0.04
 PREVIEW_WIDTH = 1280
+# /health reports the camera as down when no frame was processed for this long.
+CAMERA_STALE_S = 10.0
 # Zones are drawn for one fixed view: rules pause while the camera moves and this long after it stops.
 ZONE_SETTLE_S = 2.0
 
@@ -99,11 +101,12 @@ def handle_command(topic: str, raw: bytes, topics: mqtt_transport.Topics, state:
     return True
 
 
-def start_stream_safely(settings: Settings, buffer: FrameBuffer):
+def start_stream_safely(settings: Settings, buffer: FrameBuffer, health=None):
     """The node keeps detecting and alerting even when the stream port cannot be bound."""
     try:
         return start_stream_server(buffer, token=settings.stream_token, bind=settings.stream_bind,
-                                   port=settings.stream_port, placeholder=lambda: waiting_frame("STARTING STREAM..."))
+                                   port=settings.stream_port, placeholder=lambda: waiting_frame("STARTING STREAM..."),
+                                   health=health)
     except OSError as exc:
         logger.error("Stream server could not start on %s:%s (%s); continuing without video",
                      settings.stream_bind, settings.stream_port, exc)
@@ -199,6 +202,32 @@ class EyesNode:
         self._locked_id = None
         self._seen_motion = self.state.motion_epoch
         self._seen_reopens = None
+        self._started_at = time.time()
+        self._last_frame_at: Optional[float] = None
+        self._fps: Optional[float] = None
+        self._detections: Optional[int] = None
+
+    # --- health (served on /health for the Telegram command bot) ---
+    def observe_frame(self, at: float) -> None:
+        self._last_frame_at = at
+
+    def observe_rate(self, fps: float, detections: int) -> None:
+        self._fps, self._detections = round(float(fps), 1), int(detections)
+
+    def health(self, now: Optional[float] = None) -> dict:
+        """Only measured values; anything not observed yet is None."""
+        now = time.time() if now is None else now
+        age = None if self._last_frame_at is None else round(max(0.0, now - self._last_frame_at), 1)
+        return {
+            "node_id": self.settings.node_id,
+            "name": self.settings.node_name or self.settings.node_id,
+            "alert_route": self.settings.alert_route,
+            "camera_ok": age is not None and age <= CAMERA_STALE_S,
+            "frame_age_s": age,
+            "fps": self._fps,
+            "detections": self._detections,
+            "uptime_s": int(max(0.0, now - self._started_at)),
+        }
 
     # --- alerts ---
     def _alert_intrusion(self, duration: float, confidence: float, frame) -> None:
@@ -363,7 +392,7 @@ class EyesNode:
     def run(self) -> None:
         self.frames.set(waiting_frame("CONNECTING TO CAMERA..."))
         self.start_commands()
-        start_stream_safely(self.settings, self.frames)
+        start_stream_safely(self.settings, self.frames, health=self.health)
         self.dispatcher.start()
 
         model = load_model(os.environ.get("MODEL_CACHE_DIR", "model_cache"))
@@ -382,9 +411,11 @@ class EyesNode:
                     continue
                 self.sync_tracker(detector, reopens=capture.reopens)
                 last_count = self.safe_process(self.prepare_frame(frame), detector)
+                self.observe_frame(time.time())
                 frames += 1
                 elapsed = time.time() - started
                 if elapsed >= 5.0:
+                    self.observe_rate(frames / elapsed, last_count)
                     logger.info("Processing %.1f FPS | detections %d", frames / elapsed, last_count)
                     frames, started = 0, time.time()
         except KeyboardInterrupt:

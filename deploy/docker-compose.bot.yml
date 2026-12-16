@@ -1,0 +1,29 @@
+# Telegram command bot (/status, /capture) for every Eyes node on this Jetson.
+# Run it through deploy/eyes-bot.sh. It reads the node files read-only and reaches each node's
+# authenticated stream port on the host, so it uses the host network and publishes no port.
+# Only one getUpdates poller per bot token: keep the brain's Telegram polling off while it runs.
+services:
+  bot:
+    image: sari-eyes:local
+    build:
+      context: ..
+    container_name: sari_eyes_bot
+    restart: unless-stopped
+    command: ["python3", "-m", "sari_eyes.telegram_bot"]
+    network_mode: host
+    user: "${EYES_UID:-10001}:${EYES_GID:-10001}"
+    environment:
+      - EYES_NODES_DIR=/nodes
+      - EYES_NODES_HOST=127.0.0.1
+      - HOME=/tmp
+      - PYTHONPATH=/app
+    working_dir: /app
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    volumes:
+      - ${EYES_NODES_DIR:-./nodes}:/nodes:ro

@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import hmac
 import html
+import json
 import logging
 import threading
 import time
@@ -44,7 +45,8 @@ def token_ok(supplied: Optional[str], expected: str) -> bool:
     return hmac.compare_digest(supplied.encode("utf-8"), expected.encode("utf-8"))
 
 
-def _make_handler(buffer: FrameBuffer, token: str, placeholder: Callable[[], bytes]):
+def _make_handler(buffer: FrameBuffer, token: str, placeholder: Callable[[], bytes],
+                  health: Optional[Callable[[], dict]] = None):
     class StreamHandler(BaseHTTPRequestHandler):
         server_version = "SARI-Eyes"
         sys_version = ""
@@ -75,6 +77,8 @@ def _make_handler(buffer: FrameBuffer, token: str, placeholder: Callable[[], byt
                 self._stream_mjpeg()
             elif parts.path == "/snapshot":
                 self._send(200, "image/jpeg", self._frame())
+            elif parts.path == "/health" and health is not None:
+                self._send(200, "application/json", json.dumps(health()).encode("utf-8"))
             elif parts.path == "/":
                 src = html.escape(f"/mjpeg?token={quote(supplied)}")
                 page = f"<!DOCTYPE html><html><body style='background:#0f172a;color:#fff;text-align:center'>" \
@@ -100,10 +104,14 @@ def _make_handler(buffer: FrameBuffer, token: str, placeholder: Callable[[], byt
 
 
 def start_stream_server(
-    buffer: FrameBuffer, *, token: str, bind: str, port: int, placeholder: Callable[[], bytes]
+    buffer: FrameBuffer, *, token: str, bind: str, port: int, placeholder: Callable[[], bytes],
+    health: Optional[Callable[[], dict]] = None,
 ) -> ThreadingHTTPServer:
-    """Start the server on a daemon thread and return it (server_address holds the bound port)."""
-    server = ThreadingHTTPServer((bind, port), _make_handler(buffer, token, placeholder))
+    """Start the server on a daemon thread and return it (server_address holds the bound port).
+
+    ``health`` (optional) serves /health as JSON for the Telegram command bot (same token).
+    """
+    server = ThreadingHTTPServer((bind, port), _make_handler(buffer, token, placeholder, health))
     server.daemon_threads = True
     threading.Thread(target=server.serve_forever, daemon=True, name="MJPEGStreamThread").start()
     logger.info("Authenticated MJPEG server listening on %s:%s", bind, server.server_address[1])

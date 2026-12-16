@@ -205,6 +205,7 @@ class Settings:
     camera_rtsp_url: Optional[str] = field(default=None, repr=False)  # may carry credentials
     camera_ptz: bool = True
     camera_aspect: Optional[float] = None  # W/H the frames are stretched to; None keeps them as sent
+    node_name: str = ""  # display name (JETSON_NODE_NAME); empty means the node id
     alert_route: str = "brain"
     telegram_min_interval_s: float = 60.0  # per event type, direct Telegram alerts only
 
@@ -258,6 +259,7 @@ def load_settings(env: Optional[Mapping[str, str]] = None) -> Settings:
         camera_rtsp_url=full_url,
         camera_ptz=camera_ptz,
         camera_aspect=_camera_aspect(env),
+        node_name=optional(env, "JETSON_NODE_NAME", node_id),
         alert_route=alert_route,
         telegram_min_interval_s=_non_negative(env, "TELEGRAM_MIN_INTERVAL_S", 60.0),
         mqtt_host=brain(env, "MQTT_BROKER_HOST"),

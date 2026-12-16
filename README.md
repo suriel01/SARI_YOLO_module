@@ -103,6 +103,17 @@ Tests mock the camera, YOLO, the broker and HTTP; they do not need a Jetson.
 
 Direct Telegram alerts send at most one alert per event type every `TELEGRAM_MIN_INTERVAL_S` (default 60).
 
+## Telegram commands
+
+`deploy/eyes-bot.sh up` starts one small container (`sari_eyes_bot`, no GPU, no published port) that answers the Telegram bot for every node on the Jetson:
+
+- `/status`: each camera (🟢 with its FPS, 🔴 no image for N s, ⚫ not answering) plus the Jetson's RAM, temperature and uptime. Values that cannot be measured show `—`.
+- `/capture`: one album with the current picture of every camera; `/capture 2` sends only the second one (node files in name order).
+
+It reads `deploy/nodes/*.env` read-only; every node must share one `TELEGRAM_BOT_TOKEN` and `TELEGRAM_CHAT_ID`, and only that chat is answered. On start it replaces the bot's command menu with `/status` and `/capture` (older menus with `/start` and `/stop` are cleared). Telegram allows one reader per bot token: while this bot runs, keep the brain's Telegram polling (`TELEGRAM_POLLING_ENABLED`) off, or both get HTTP 409 (logged).
+
+Each node serves `/health` (JSON, same stream token) with what it measured: camera ok, last frame age, FPS, detections, alert route and uptime.
+
 ## Several cameras on one Jetson
 
 Each camera or DVR channel runs as its own node: its own id, MQTT user, node key, stream port and alert queue. All nodes share the image and a read-only model cache.
