@@ -26,7 +26,7 @@ Branch: `feat/camera-sources` (from `feat/vision-tracking-zones`). Delivery: ask
   - Each camera is a node with a running container on the Jetson that reads frames from its channel.
 - S6 (brain) Each new node needs a brain identity: an MQTT user in `mosquitto/config/passwd` and a key in `SARI_NODE_KEYS`. The owner provisions it with a script that never prints secrets. The brain must be running for alerts to arrive.
 - S7 (added 2026-12-16, L5) "quiero que lo ojos no dependan del cerebro y manden las alertas a telegram, quiero esa flesibilidad en mi sistema". `ALERT_ROUTE=brain|both|telegram` (default `brain`, unchanged behavior). With `telegram` no brain setting is required and no MQTT command listener starts. Telegram alerts carry the snapshot as a photo and are rate-limited per event type (`TELEGRAM_MIN_INTERVAL_S`, default 60).
-- S8 (added 2026-12-16, L7) `CAMERA_ASPECT=W:H` restores the real proportions of anamorphic streams before detection, zones and the stream (height kept, width stretched). Unset or `native` keeps frames as sent; invalid values fail closed.
+- S8 (added 2026-12-16, L7) `CAMERA_ASPECT=W:H` restores the real proportions of anamorphic streams before detection, zones and the stream, keeping about the same pixel count (960x1080 → 1358x764; stretching to 1920x1080 dropped the nodes from ~14 to ~8 FPS). Unset or `native` keeps frames as sent; invalid values fail closed.
 
 ## Tasks
 | ID | Specs | Route | Status | Evidence |

@@ -30,13 +30,14 @@ def test_invalid_aspect_fails_closed(value):
     assert "CAMERA_ASPECT" in str(exc.value)
 
 
-def test_anamorphic_frame_is_widened_to_the_real_proportions():
+def test_anamorphic_frame_gets_the_real_proportions_with_the_same_pixel_count():
     out = restore_aspect(frame(960, 1080), 16 / 9)
-    assert out.shape == (1080, 1920, 3)
+    assert out.shape == (764, 1358, 3)  # 16:9, about 960*1080 pixels: no extra work per frame
+    assert abs(out.shape[0] * out.shape[1] - 960 * 1080) / (960 * 1080) < 0.01
 
 
-def test_portrait_aspect_narrows_without_changing_height():
-    assert restore_aspect(frame(1920, 1080), 9 / 16).shape == (1080, 608, 3)
+def test_portrait_aspect_keeps_the_pixel_count():
+    assert restore_aspect(frame(1920, 1080), 9 / 16).shape == (1920, 1080, 3)
 
 
 @pytest.mark.parametrize("w,h,aspect", [(1920, 1080, 16 / 9), (1280, 720, 16 / 9), (1281, 720, 16 / 9), (960, 1080, None)])
@@ -48,7 +49,7 @@ def test_frames_already_right_or_aspect_off_are_untouched(w, h, aspect):
 def test_node_prepares_every_frame_with_the_configured_aspect(monkeypatch, tmp_path):
     monkeypatch.setenv("ALERT_QUEUE_DIR", str(tmp_path / "q"))
     node = app.EyesNode(load_settings(base_env(CAMERA_ASPECT="16:9")))
-    assert node.prepare_frame(frame(960, 1080)).shape == (1080, 1920, 3)
+    assert node.prepare_frame(frame(960, 1080)).shape == (764, 1358, 3)
     plain = app.EyesNode(load_settings(base_env()))
     original = frame(960, 1080)
     assert plain.prepare_frame(original) is original

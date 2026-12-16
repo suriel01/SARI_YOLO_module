@@ -60,7 +60,7 @@ start when one is missing. Key rules:
   - Otherwise the URL is built from `CAMERA_IP`, `CAMERA_USER`, `CAMERA_PASS` (percent-encoded, so `@` or `:` in a password is fine), `CAMERA_PORT` (554), `CAMERA_CHANNEL` (1) and `CAMERA_STREAM` (`main`|`sub`).
   - `CAMERA_PROFILE` picks the path: `hikvision` (default, `/Streaming/Channels/<ch>01`) or `dahua` (`/cam/realmonitor?channel=<ch>&subtype=0`). A custom path is a template in `CAMERA_RTSP_PATH`, such as `/live/ch{channel}/{stream}`.
   - `CAMERA_PTZ` (default `true`): set `false` for DVR channels and fixed cameras. PTZ and auto-tracking commands are then refused and the camera is never moved. With PTZ on, ISAPI uses `CAMERA_CHANNEL`.
-  - `CAMERA_ASPECT` (default unset): `W:H` such as `16:9` for anamorphic streams. Many DVRs send 960x1080 for a 16:9 scene; people then look half as wide and the detector's confidence drops. Each frame is widened back to the real proportions before detection, zones and the live stream.
+  - `CAMERA_ASPECT` (default unset): `W:H` such as `16:9` for anamorphic streams. Many DVRs send 960x1080 for a 16:9 scene; people then look half as wide and the detector's confidence drops. Each frame is resized to the real proportions, with about the same pixel count, before detection, zones and the live stream.
 - `TRACKER` (default `bytetrack`; `botsort` or `off`): multi-object tracker that gives each person a
   stable `track_id`. The tracker resets whenever the camera starts moving (pan, tilt or zoom) or the
   RTSP stream reopens. It needs `lap` (pinned in `requirements.txt`); rebuild the image after pulling.
