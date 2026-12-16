@@ -15,7 +15,24 @@ Branch: `feat/camera-sources` (Eyes). Test runner: `.venv/bin/pytest -q`.
 | T1 | S1 | inline | done (RED 5 failed → GREEN) | see log |
 | T2 | S2-S4 | inline | done (RED collection error → GREEN 29) | see log |
 | T3 | S5 | inline | done (7 tests, written right after the script: not RED-first) | see log |
-| T4 | S3-S5 | inline (Jetson deploy) | pending | |
+| T4 | S3-S5 | inline (Jetson deploy) | done: /capture confirmed by the owner; /status crashed on an unreadable Jetson thermal zone | `81c8b3e` |
+| T5 | S4 | inline | done (RED 2 failed → GREEN) | `a8e10db` |
+| T6 | S1-S5 | inline | done (RED 16 failed → GREEN 479) | see L3 |
 
 ## Log
 - L1 2026-12-16 user: "tambien teng oestos comandos para telegram has que funcionen exepto los de /start y /stop (esos eliminalos)" (screenshot of the bot menu: /start, /stop, /status, /capture). The brain is off, so the Jetson answers. Telegram allows one poller per token: the brain's polling must be off while this bot runs.
+- L2 2026-12-16. The owner reported "el /capture si pero el /status no". The bot log showed a TypeError raised from read() on one Jetson thermal zone. Fix `a8e10db`: zones are read one by one, and /status answers with "—" when the host cannot be read.
+- L3 2026-12-16. The independent review (3 lenses, each verified) confirmed:
+  - **Blocker:** `allowed_updates=["message"]` is stored on the bot token and would hide the brain's callback_query (siren and gates buttons). Polling now always sends `[]`, which resets the stored filter.
+  - Advisories, all fixed:
+    - Unicode digits in /capture are now rejected cleanly.
+    - Albums are split at 10 photos, and failed uploads are reported in the chat.
+    - 429 responses are retried once after retry_after.
+    - Env files are parsed like compose (export, inline comments).
+    - Commands addressed to another bot are ignored.
+    - Polling warnings are throttled.
+    - Command age is measured on arrival.
+    - The menu is retried every 10 min.
+    - camera_ok now means a frame was published.
+    - /health reports detector_ok.
+  - Refuted or not defects: F1/R4 (spec meaning of camera_ok), F4 (the bot needs the node files), F5 (no realistic frame breaks restore_aspect).

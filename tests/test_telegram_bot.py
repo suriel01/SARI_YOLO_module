@@ -84,11 +84,17 @@ class FakeApi:
         self.updates = list(updates)
         self.status = status
 
-    def call(self, method, data=None, files=None, timeout=None):
+    fail = None  # method -> list of ApiResult returned (in order) before succeeding
+
+    def call(self, method, data=None, files=None, timeout=None, quiet=False):
         self.calls.append((method, data, files))
         if method == "getUpdates":
             ups, self.updates = self.updates, []
             return tb.ApiResult(self.status == 200, self.status, ups if self.status == 200 else None)
+        if self.fail and self.fail.get(method):
+            return self.fail[method].pop(0)
+        if method == "getMe":
+            return tb.ApiResult(True, 200, {"username": "SariBot"})
         return tb.ApiResult(True, 200, True)
 
     def sent(self, method=None):
@@ -318,3 +324,138 @@ def test_status_still_answers_when_the_host_cannot_be_read(nodes_dir):
     bot.handle_update(msg("/status"))
     text = api.sent("sendMessage")[0][1]["text"]
     assert "DVR Entrada (canal 1)" in text and "Jetson: RAM —" in text
+
+
+# -- review fixes ----------------------------------------------------------------------------------
+def test_poll_resets_the_update_filter_stored_on_the_token(nodes_dir):
+    """Telegram keeps allowed_updates on the token; ["message"] would hide the brain's button presses."""
+    api = FakeApi()
+    make_bot(nodes_dir, api).poll_once()
+    (_, data, _), = [c for c in api.calls if c[0] == "getUpdates"]
+    assert json.loads(data["allowed_updates"]) == []
+
+
+@pytest.mark.parametrize("arg", ["²", "0", "3", "1x", "١"])
+def test_capture_with_a_bad_number_always_answers(nodes_dir, arg):
+    api = FakeApi()
+    make_bot(nodes_dir, api).handle_update(msg(f"/capture {arg}"))
+    (method, data, _), = api.sent()
+    assert method == "sendMessage" and "Cámara no válida" in data["text"]
+
+
+def test_capture_splits_albums_at_ten_photos(tmp_path):
+    for i in range(1, 12):
+        write_node(tmp_path, f"Cam{i:02d}", 8100 + i)
+    api = FakeApi()
+    healthy = {8100 + i: HEALTHY for i in range(1, 12)}
+    snaps = {8100 + i: JPEG for i in range(1, 12)}
+    make_bot(tmp_path, api, fetch=fetcher(health=healthy, snaps=snaps)).handle_update(msg("/capture"))
+    sent = api.sent()
+    assert [c[0] for c in sent] == ["sendMediaGroup", "sendPhoto"]
+    assert len(json.loads(sent[0][1]["media"])) == 10
+
+
+def test_a_failed_upload_is_reported_in_the_chat(nodes_dir):
+    api = FakeApi()
+    api.fail = {"sendMediaGroup": [tb.ApiResult(False, 400, None)]}
+    make_bot(nodes_dir, api).handle_update(msg("/capture"))
+    texts = [c[1]["text"] for c in api.sent("sendMessage")]
+    assert any("No pude enviar" in t and "DVR Entrada (canal 1)" in t for t in texts)
+
+
+def test_rate_limited_replies_wait_and_retry_once(nodes_dir):
+    api = FakeApi()
+    api.fail = {"sendMessage": [tb.ApiResult(False, 429, None, retry_after=3)]}
+    slept = []
+    bot = make_bot(nodes_dir, api)
+    bot.sleep = slept.append
+    bot.handle_update(msg("/status"))
+    assert slept == [3] and len(api.sent("sendMessage")) == 2
+
+
+def test_api_reports_retry_after():
+    api = tb.TelegramApi(BOT)
+    response = mock.Mock(status_code=429)
+    response.json.return_value = {"ok": False, "parameters": {"retry_after": 7}}
+    with mock.patch("sari_eyes.telegram_bot.requests.post", return_value=response):
+        assert api.call("sendMessage", {}).retry_after == 7
+
+
+@pytest.mark.parametrize("line,chat", [
+    ("TELEGRAM_CHAT_ID=12345 # grupo", "12345"),
+    ("export TELEGRAM_CHAT_ID=12345", "12345"),
+    ('TELEGRAM_CHAT_ID="12345"', "12345"),
+])
+def test_env_files_are_read_like_compose_does(tmp_path, line, chat):
+    write_node(tmp_path, "Cam1", 8081, chat=None)
+    with open(tmp_path / "Cam1.env", "a") as fh:
+        fh.write(line + "\n")
+    assert tb.load_bot_config(tmp_path).chat_id == chat
+
+
+def test_quoted_values_keep_their_hash(tmp_path):
+    write_node(tmp_path, "Cam1", 8081, stream_token='"ab#cd efgh"')
+    assert tb.load_bot_config(tmp_path).nodes[0].stream_token == "ab#cd efgh"
+
+
+def test_commands_for_another_bot_are_ignored(nodes_dir):
+    api = FakeApi()
+    bot = make_bot(nodes_dir, api)
+    bot.identify()
+    bot.handle_update(msg("/status@OtherBot"))
+    assert api.sent("sendMessage") == []
+    bot.handle_update(msg("/status@saribot"))
+    assert len(api.sent("sendMessage")) == 1
+
+
+def test_api_failures_on_polling_are_logged_once_not_every_poll(nodes_dir, caplog):
+    api = FakeApi(status=409)
+    bot = make_bot(nodes_dir, api)
+    with caplog.at_level(logging.WARNING):
+        for _ in range(3):
+            bot.poll_once()
+    assert len([r for r in caplog.records if r.levelno >= logging.WARNING]) == 1
+
+
+def test_quiet_calls_do_not_log_rejections(caplog):
+    api = tb.TelegramApi(BOT)
+    response = mock.Mock(status_code=409)
+    response.json.return_value = {"ok": False}
+    with mock.patch("sari_eyes.telegram_bot.requests.post", return_value=response), caplog.at_level(logging.WARNING):
+        assert api.call("getUpdates", {}, quiet=True).status == 409
+    assert caplog.records == []
+
+
+def test_command_age_is_measured_when_it_arrives_not_after_slow_commands(nodes_dir):
+    clock = [10_000.0]
+
+    def slow(node, path):
+        clock[0] += 100  # each node answer is slow
+        return 200, json.dumps(HEALTHY).encode()
+    api = FakeApi(updates=[msg("/status", update_id=1), msg("/status", update_id=2)])
+    bot = tb.CommandBot(tb.load_bot_config(nodes_dir), api, fetch=slow, host_status=lambda: {},
+                        clock=lambda: clock[0])
+    bot.poll_once()
+    assert len(api.sent("sendMessage")) == 2
+
+
+def test_menu_is_retried_later_when_telegram_was_unreachable(nodes_dir):
+    clock = [10_000.0]
+    api = FakeApi()
+    api.fail = {"setMyCommands": [tb.ApiResult(False, None, None)]}
+    bot = tb.CommandBot(tb.load_bot_config(nodes_dir), api, fetch=fetcher(), clock=lambda: clock[0])
+    assert bot.maybe_setup_menu() is False
+    calls = len(api.calls)
+    clock[0] += 60
+    bot.maybe_setup_menu()
+    assert len(api.calls) == calls  # not hammered
+    clock[0] += tb.MENU_RETRY_S
+    assert bot.maybe_setup_menu() is True
+
+
+def test_status_flags_a_node_without_detector(nodes_dir):
+    api = FakeApi()
+    health = {8081: dict(HEALTHY, detector_ok=False), 8082: HEALTHY}
+    make_bot(nodes_dir, api, fetch=fetcher(health=health)).handle_update(msg("/status"))
+    text = api.sent()[0][1]["text"]
+    assert "sin detección" in text

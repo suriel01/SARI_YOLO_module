@@ -206,10 +206,14 @@ class EyesNode:
         self._last_frame_at: Optional[float] = None
         self._fps: Optional[float] = None
         self._detections: Optional[int] = None
+        self._detector_ok: Optional[bool] = None
 
     # --- health (served on /health for the Telegram command bot) ---
     def observe_frame(self, at: float) -> None:
         self._last_frame_at = at
+
+    def set_detector_ready(self, ready: bool) -> None:
+        self._detector_ok = bool(ready)
 
     def observe_rate(self, fps: float, detections: int) -> None:
         self._fps, self._detections = round(float(fps), 1), int(detections)
@@ -222,7 +226,8 @@ class EyesNode:
             "node_id": self.settings.node_id,
             "name": self.settings.node_name or self.settings.node_id,
             "alert_route": self.settings.alert_route,
-            "camera_ok": age is not None and age <= CAMERA_STALE_S,
+            "camera_ok": age is not None and age <= CAMERA_STALE_S,  # a frame was analyzed and published
+            "detector_ok": self._detector_ok,
             "frame_age_s": age,
             "fps": self._fps,
             "detections": self._detections,
@@ -362,6 +367,7 @@ class EyesNode:
         ok, jpeg = cv2.imencode(".jpg", preview, [int(cv2.IMWRITE_JPEG_QUALITY), 75])
         if ok:
             self.frames.set(jpeg.tobytes())
+            self.observe_frame(now)
         return len(detections)
 
     def safe_process(self, frame, detector: Optional[PersonDetector]) -> int:
@@ -397,6 +403,7 @@ class EyesNode:
 
         model = load_model(os.environ.get("MODEL_CACHE_DIR", "model_cache"))
         detector = PersonDetector(model, tracker=self.settings.tracker) if model is not None else None
+        self.set_detector_ready(detector is not None)
         capture = ThreadedVideoCapture(self.settings.rtsp_url).start()
 
         frames, started, last_count = 0, time.time(), 0
@@ -411,7 +418,6 @@ class EyesNode:
                     continue
                 self.sync_tracker(detector, reopens=capture.reopens)
                 last_count = self.safe_process(self.prepare_frame(frame), detector)
-                self.observe_frame(time.time())
                 frames += 1
                 elapsed = time.time() - started
                 if elapsed >= 5.0:

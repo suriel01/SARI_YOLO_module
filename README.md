@@ -108,11 +108,13 @@ Direct Telegram alerts send at most one alert per event type every `TELEGRAM_MIN
 `deploy/eyes-bot.sh up` starts one small container (`sari_eyes_bot`, no GPU, no published port) that answers the Telegram bot for every node on the Jetson:
 
 - `/status`: each camera (🟢 with its FPS, 🔴 no image for N s, ⚫ not answering) plus the Jetson's RAM, temperature and uptime. Values that cannot be measured show `—`.
-- `/capture`: one album with the current picture of every camera; `/capture 2` sends only the second one (node files in name order).
+- `/capture`: the current picture of every camera, in albums of up to 10 (failed uploads are reported in the chat); `/capture 2` sends only the second one (node files in name order).
 
 It reads `deploy/nodes/*.env` read-only; every node must share one `TELEGRAM_BOT_TOKEN` and `TELEGRAM_CHAT_ID`, and only that chat is answered. On start it replaces the bot's command menu with `/status` and `/capture` (older menus with `/start` and `/stop` are cleared). Telegram allows one reader per bot token: while this bot runs, keep the brain's Telegram polling (`TELEGRAM_POLLING_ENABLED`) off, or both get HTTP 409 (logged).
 
-Each node serves `/health` (JSON, same stream token) with what it measured: camera ok, last frame age, FPS, detections, alert route and uptime.
+Each node serves `/health` (JSON, same stream token) with what it measured: camera ok (a frame analyzed and published in the last 10 s), detector loaded, last frame age, FPS, detections, alert route and uptime.
+
+The bot always polls with `allowed_updates=[]`. Telegram stores that filter on the bot token for every poller, so a narrower one would hide the brain's inline-button presses (siren, gates) once the brain polls again.
 
 ## Several cameras on one Jetson
 

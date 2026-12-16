@@ -33,6 +33,10 @@ COMMANDS = (
 REMOVED_COMMANDS = {"start", "stop"}
 MAX_MESSAGE_AGE_S = 120  # commands sent while the bot was down are not answered late
 POLL_TIMEOUT_S = 30
+MENU_RETRY_S = 600
+LOG_THROTTLE_S = 600
+MAX_ALBUM = 10  # Telegram's sendMediaGroup limit
+MAX_RETRY_AFTER_S = 30
 HELP = "Comandos: /status (estado) y /capture (fotos; /capture 2 para una cámara)."
 _NODE_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$")
 
@@ -55,17 +59,22 @@ class BotConfig:
 
 
 def _read_env_file(path: Path) -> dict:
-    """KEY=VALUE lines as docker's env_file reads them (comments and blank lines skipped)."""
+    """KEY=VALUE lines as compose reads env files: comments, `export `, quotes and trailing ` # notes`."""
     values = {}
     for line in path.read_text(encoding="utf-8").splitlines():
         line = line.strip()
         if not line or line.startswith("#") or "=" not in line:
             continue
         key, value = line.split("=", 1)
+        key = key.strip()
+        if key.startswith("export "):
+            key = key[len("export "):].strip()
         value = value.strip()
         if len(value) >= 2 and value[0] == value[-1] and value[0] in "'\"":
             value = value[1:-1]
-        values[key.strip()] = value
+        else:
+            value = re.split(r"\s+#", value, maxsplit=1)[0].rstrip()  # " # comment" after an unquoted value
+        values[key] = value
     return values
 
 
@@ -100,6 +109,7 @@ class ApiResult(NamedTuple):
     ok: bool
     status: Optional[int]
     result: object
+    retry_after: Optional[int] = None
 
 
 class TelegramApi:
@@ -108,20 +118,25 @@ class TelegramApi:
         self.timeout = timeout
 
     def call(self, method: str, data: Optional[dict] = None, files: Optional[dict] = None,
-             timeout: Optional[float] = None) -> ApiResult:
+             timeout: Optional[float] = None, quiet: bool = False) -> ApiResult:
+        """``quiet`` leaves failure logging to the caller (polling throttles its own warnings)."""
+        log = logger.debug if quiet else logger.warning
         try:
             response = requests.post(API_URL.format(token=self._token, method=method), data=data, files=files,
                                      timeout=timeout or self.timeout)
         except Exception as exc:  # network errors embed the URL, which contains the token
-            logger.warning("Telegram %s failed: %s", method, type(exc).__name__)
+            log("Telegram %s failed: %s", method, type(exc).__name__)
             return ApiResult(False, None, None)
         try:
             body = response.json()
         except ValueError:
             body = {}
+        if not isinstance(body, dict):
+            body = {}
         if response.status_code != 200 or not body.get("ok"):
-            logger.warning("Telegram %s rejected with HTTP %s", method, response.status_code)
-            return ApiResult(False, response.status_code, None)
+            log("Telegram %s rejected with HTTP %s", method, response.status_code)
+            retry = (body.get("parameters") or {}).get("retry_after") if isinstance(body.get("parameters"), dict) else None
+            return ApiResult(False, response.status_code, None, retry if isinstance(retry, int) else None)
         return ApiResult(True, 200, body.get("result"))
 
 
@@ -195,48 +210,73 @@ class CommandBot:
         self.fetch = fetch or http_fetch(config.host)
         self.host_status = host_status
         self.clock = clock
+        self.sleep = time.sleep
+        self.username: Optional[str] = None
         self._offset: Optional[int] = None
-        self._conflict_logged_at = float("-inf")
+        self._poll_warned_at = float("-inf")
+        self._menu_ok = False
+        self._menu_tried_at = float("-inf")
 
-    # menu
+    # identity and menu
+    def identify(self) -> None:
+        """Learn this bot's @username, so commands addressed to another bot (/status@Other) are ignored."""
+        me = self.api.call("getMe", timeout=5)
+        if me.ok and isinstance(me.result, dict):
+            self.username = me.result.get("username")
+
     def setup_menu(self) -> bool:
         """Clear old menus (they offered /start and /stop) and publish /status and /capture only."""
         for scope in ("default", "all_private_chats", "all_group_chats", "all_chat_administrators"):
-            self.api.call("deleteMyCommands", {"scope": json.dumps({"type": scope})})
+            self.api.call("deleteMyCommands", {"scope": json.dumps({"type": scope})}, timeout=5)
         commands = [{"command": c, "description": d} for c, d in COMMANDS]
-        return self.api.call("setMyCommands", {"commands": json.dumps(commands, ensure_ascii=False)}).ok
+        return self.api.call("setMyCommands", {"commands": json.dumps(commands, ensure_ascii=False)}, timeout=5).ok
+
+    def maybe_setup_menu(self) -> bool:
+        """Set the menu once; if Telegram was unreachable, try again every MENU_RETRY_S (never blocks polling long)."""
+        if not self._menu_ok and self.clock() - self._menu_tried_at >= MENU_RETRY_S:
+            self._menu_tried_at = self.clock()
+            self._menu_ok = self.setup_menu()
+            if not self._menu_ok:
+                logger.warning("Could not update the Telegram command menu; retrying in %d s", MENU_RETRY_S)
+        return self._menu_ok
 
     # polling
     def poll_once(self) -> bool:
-        data = {"timeout": POLL_TIMEOUT_S, "allowed_updates": json.dumps(["message"])}
+        # allowed_updates is stored on the bot token and inherited by every other poller (the brain), so it is
+        # always sent as [] (Telegram's default set): a narrower filter would hide the brain's button presses.
+        data = {"timeout": POLL_TIMEOUT_S, "allowed_updates": json.dumps([])}
         if self._offset is not None:
             data["offset"] = self._offset
-        result = self.api.call("getUpdates", data, timeout=POLL_TIMEOUT_S + 10)
+        result = self.api.call("getUpdates", data, timeout=POLL_TIMEOUT_S + 10, quiet=True)
         if not result.ok:
-            if result.status == 409 and self.clock() - self._conflict_logged_at > 600:
-                self._conflict_logged_at = self.clock()
-                logger.warning("Telegram returned 409: another poller (the brain?) or a webhook uses this bot "
-                               "token. Turn the other one off; only one can read the commands.")
+            if self.clock() - self._poll_warned_at >= LOG_THROTTLE_S:
+                self._poll_warned_at = self.clock()
+                if result.status == 409:
+                    logger.warning("Telegram returned 409: another poller (the brain?) or a webhook uses this bot "
+                                   "token. Turn the other one off; only one can read the commands.")
+                else:
+                    logger.warning("Telegram unreachable or rejecting getUpdates (HTTP %s); retrying", result.status)
             return False
+        received_at = self.clock()
         for update in result.result or []:
             self._offset = int(update.get("update_id", 0)) + 1
             try:
-                self.handle_update(update)
+                self.handle_update(update, received_at=received_at)
             except Exception:
                 logger.exception("Telegram command failed")
         return True
 
     def run(self) -> None:
-        if not self.setup_menu():
-            logger.warning("Could not update the Telegram command menu; commands still work")
+        self.identify()
         logger.info("Telegram command bot ready for %d node(s): %s", len(self.config.nodes),
                     ", ".join(n.node_id for n in self.config.nodes))
         while True:
+            self.maybe_setup_menu()
             if not self.poll_once():
-                time.sleep(5)
+                self.sleep(5)
 
     # commands
-    def handle_update(self, update: dict) -> None:
+    def handle_update(self, update: dict, received_at: Optional[float] = None) -> None:
         message = update.get("message") or {}
         text = (message.get("text") or "").strip()
         if not text.startswith("/"):
@@ -244,11 +284,15 @@ class CommandBot:
         if str((message.get("chat") or {}).get("id")) != self.config.chat_id:
             logger.warning("Ignored a command from an unauthorized chat")
             return
-        if self.clock() - float(message.get("date") or 0) > MAX_MESSAGE_AGE_S:
+        arrived = self.clock() if received_at is None else received_at
+        if arrived - float(message.get("date") or 0) > MAX_MESSAGE_AGE_S:
             logger.info("Ignored a command sent while the bot was offline")
             return
         head, _, arg = text.partition(" ")
-        command = head[1:].split("@", 1)[0].lower()
+        command, _, addressee = head[1:].partition("@")
+        command = command.lower()
+        if addressee and self.username and addressee.lower() != self.username.lower():
+            return  # /status@OtherBot is for another bot in the same group
         if command in REMOVED_COMMANDS:
             return
         if command == "status":
@@ -275,6 +319,8 @@ class CommandBot:
             h = self._health(node)
             if h is None:
                 lines.append(f"⚫ {node.name} · no responde")
+            elif h.get("camera_ok") and h.get("detector_ok") is False:
+                lines.append(f"🟠 {node.name} · con imagen pero sin detección (modelo no cargado)")
             elif h.get("camera_ok"):
                 lines.append(f"🟢 {node.name} · {_value(h.get('fps'), ' FPS')} · alertas: {_value(h.get('alert_route'))}")
             else:
@@ -294,7 +340,7 @@ class CommandBot:
     def capture(self, arg: str) -> None:
         nodes: List[NodeEndpoint] = list(self.config.nodes)
         if arg:
-            if not arg.isdigit() or not 1 <= int(arg) <= len(nodes):
+            if not re.fullmatch(r"[0-9]{1,3}", arg) or not 1 <= int(arg) <= len(nodes):
                 listing = "\n".join(f"{i}. {n.name}" for i, n in enumerate(nodes, start=1))
                 self._send_text(f"Cámara no válida. Usa /capture o /capture <número>:\n{listing}")
                 return
@@ -313,22 +359,38 @@ class CommandBot:
                 photos.append((node.name, jpeg))
             else:
                 missing.append(node.name)
-        if len(photos) == 1:
-            name, jpeg = photos[0]
-            self.api.call("sendPhoto", {"chat_id": self.config.chat_id, "caption": name},
-                          files={"photo": ("camera.jpg", jpeg, "image/jpeg")}, timeout=30)
-        elif photos:
-            media, files = [], {}
-            for i, (name, jpeg) in enumerate(photos):
-                media.append({"type": "photo", "media": f"attach://p{i}", "caption": name})
-                files[f"p{i}"] = (f"p{i}.jpg", jpeg, "image/jpeg")
-            self.api.call("sendMediaGroup", {"chat_id": self.config.chat_id, "media": json.dumps(media, ensure_ascii=False)},
-                          files=files, timeout=60)
+        failed = []
+        for start in range(0, len(photos), MAX_ALBUM):
+            batch = photos[start:start + MAX_ALBUM]
+            if len(batch) == 1:
+                name, jpeg = batch[0]
+                result = self._send("sendPhoto", {"chat_id": self.config.chat_id, "caption": name},
+                                    files={"photo": ("camera.jpg", jpeg, "image/jpeg")}, timeout=30)
+            else:
+                media, files = [], {}
+                for i, (name, jpeg) in enumerate(batch):
+                    media.append({"type": "photo", "media": f"attach://p{i}", "caption": name})
+                    files[f"p{i}"] = (f"p{i}.jpg", jpeg, "image/jpeg")
+                result = self._send("sendMediaGroup", {"chat_id": self.config.chat_id,
+                                                       "media": json.dumps(media, ensure_ascii=False)},
+                                    files=files, timeout=60)
+            if not result.ok:
+                failed.extend(name for name, _ in batch)
+        if failed:
+            self._send_text("No pude enviar las fotos de: " + ", ".join(failed))
         if missing:
             self._send_text("Sin imagen: " + ", ".join(missing))
 
+    def _send(self, method: str, data: dict, files: Optional[dict] = None, timeout: Optional[float] = None) -> ApiResult:
+        """One retry after Telegram's 429 retry_after (capped), so a reply is not silently lost."""
+        result = self.api.call(method, data, files=files, timeout=timeout)
+        if not result.ok and result.status == 429:
+            self.sleep(min(result.retry_after or 1, MAX_RETRY_AFTER_S))
+            result = self.api.call(method, data, files=files, timeout=timeout)
+        return result
+
     def _send_text(self, text: str) -> None:
-        self.api.call("sendMessage", {"chat_id": self.config.chat_id, "text": text})
+        self._send("sendMessage", {"chat_id": self.config.chat_id, "text": text})
 
 
 def main() -> None:

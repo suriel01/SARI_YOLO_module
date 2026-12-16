@@ -71,3 +71,26 @@ def test_health_route_is_absent_without_a_provider():
     finally:
         srv.shutdown()
         srv.server_close()
+
+
+def test_camera_ok_means_a_frame_was_published(node):
+    import numpy as np
+    frame = np.zeros((360, 640, 3), dtype=np.uint8)
+    node.process(frame, None, now=500.0)
+    assert node.health(now=501.0)["camera_ok"] is True
+
+
+def test_frames_that_fail_processing_do_not_count_as_ok(node, monkeypatch):
+    import numpy as np
+
+    def boom(*a, **k):
+        raise RuntimeError("tamper failed")
+    monkeypatch.setattr(node.tamper, "analyze", boom)
+    node.safe_process(np.zeros((360, 640, 3), dtype=np.uint8), None)
+    assert node.health()["camera_ok"] is False
+
+
+def test_detector_state_is_reported(node):
+    assert node.health()["detector_ok"] is None
+    node.set_detector_ready(False)
+    assert node.health()["detector_ok"] is False
