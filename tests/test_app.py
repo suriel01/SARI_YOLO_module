@@ -202,3 +202,16 @@ def test_track_never_moves_when_settings_disallow(monkeypatch, tmp_path):
     node.state.set_tracking(True)  # even if state says on, the setting is the hard gate
     node.process(frame, FakeDetector([person]), now=0.0)
     node.ptz.move.assert_not_called()
+
+
+def test_config_without_changes_is_still_accepted(ctx):
+    # unchanged return value for messages that carry nothing to apply (verifier B1)
+    assert handle(ctx, T.config, {}) is True
+    assert handle(ctx, T.config, {"name": "cam"}) is True
+
+
+def test_legacy_active_key_is_ignored_with_a_warning(ctx, caplog):
+    with caplog.at_level(logging.WARNING):
+        handle_with(ctx, T.config, {"active": True}, auto_tracking_allowed=True)
+    assert ctx.state.tracking_enabled is True  # unchanged: the fixture starts with tracking on
+    assert "active" in caplog.text

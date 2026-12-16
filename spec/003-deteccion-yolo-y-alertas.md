@@ -114,4 +114,4 @@ Todas las rutas exigen el token `EYES_STREAM_TOKEN` (mín. 16 caracteres) en la 
   }
   ```
 - **Acción**: Permite ajustar en caliente el umbral de confianza YOLO (`confidence_threshold` o `yolo_confidence`) o pausar tracking sin reiniciar el contenedor.
-- **Validación**: el umbral debe estar en `0.25–0.9`; los flags de tracking deben ser booleanos reales. Un campo inválido rechaza el mensaje completo. Solo `ptz_tracking` controla el seguimiento; el alias antiguo `active` ya no lo activa. Activar el seguimiento por `config` sigue las mismas reglas que el tópico `tracking`.
+- **Validación**: el umbral debe estar en `0.25–0.9`; los flags de tracking deben ser booleanos reales. Un campo inválido rechaza el mensaje completo. Solo `ptz_tracking` controla el seguimiento; el alias antiguo `active` se ignora en ambos sentidos (se registra una advertencia). Activar el seguimiento por `config` sigue las mismas reglas que el tópico `tracking`.

@@ -52,8 +52,8 @@ start when one is missing. Key rules:
   or `?token=`). Register the brain's `stream_url` as `http://<jetson>:8080/mjpeg?token=<token>`.
 - Optional `MQTT_TLS_CA=/path/ca.crt` enables TLS (default port 8883).
 - `PTZ_AUTO_TRACKING_ALLOWED` (default `false`): the camera never moves on its own. The node boots with
-  auto-tracking off; with `true`, only a live (non-retained) `sari/nodes/<id>/tracking` command can turn
-  it on. Disabling is always accepted. Manual PTZ commands are not affected.
+  auto-tracking off; with `true`, only a live (non-retained) command can turn it on: `sari/nodes/<id>/tracking`
+  `{"enabled": true}` or `sari/nodes/<id>/config` `{"ptz_tracking": true}`. Disabling is always accepted. Manual PTZ commands are not affected.
 - Old names `MQTT_PASS`, `MQTT_PORT` and `CEREBRO_PORT_HTTP` are rejected with a rename hint.
 
 ## Run (Jetson)

@@ -62,15 +62,17 @@ def handle_command(topic: str, raw: bytes, topics: mqtt_transport.Topics, state:
         logger.exception("Command on %s failed", topic)
         return False
 
+    if topic == topics.config and "active" in payload:
+        logger.warning("Config key 'active' on %s ignored: only ptz_tracking controls auto-tracking", topic)
     if changes.get("tracking") is True:
         if not auto_tracking_allowed:
             logger.warning("Auto-tracking enable on %s ignored: PTZ_AUTO_TRACKING_ALLOWED is false", topic)
-            changes.pop("tracking")
         elif retained:
             logger.warning("Auto-tracking enable on %s ignored: retained messages never move the camera", topic)
+        if not auto_tracking_allowed or retained:
             changes.pop("tracking")
-    if not changes:
-        return False
+            if not changes:
+                return False  # the only request was refused
 
     if "yolo_confidence" in changes:
         state.set_confidence(changes["yolo_confidence"])
