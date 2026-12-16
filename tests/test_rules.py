@@ -78,3 +78,20 @@ def test_reset_forgets_every_track():
     run(e, [LINE], [(0, [person(0.5, 0.3)])])
     e.reset()
     assert run(e, [LINE], [(1, [person(0.5, 0.7)])]) == []  # no remembered side: not a crossing
+
+
+# --- verifier blockers ----------------------------------------------------------------------------
+def test_rearm_survives_short_gaps_in_confident_detections():
+    e = RuleEngine(track_ttl_s=3.0, rearm_s=30.0)
+    events = []
+    for cycle in range(4):  # seen, then hidden (below threshold) for 3.5 s, then seen again
+        t0 = cycle * 4.0
+        events += e.evaluate([person(0.5, 0.5)], [AREA], W, H, now=t0)
+        events += e.evaluate([], [AREA], W, H, now=t0 + 3.5)
+    assert [ev.rule for ev in events] == ["zone_entry"]
+
+
+def test_opposite_crossings_are_rearmed_per_direction():
+    events = run(RuleEngine(), [LINE], [(0, [person(0.5, 0.7)]), (1, [person(0.5, 0.3)]), (2, [person(0.5, 0.7)]),
+                                        (3, [person(0.5, 0.3)])])
+    assert [ev.direction for ev in events] == ["a_to_b", "b_to_a"]  # a second a_to_b within 30 s is suppressed

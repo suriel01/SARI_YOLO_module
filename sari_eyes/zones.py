@@ -34,6 +34,15 @@ class Zone:
     enabled: bool = True
 
 
+MIN_AREA = 1e-6  # normalized units; anything smaller can never contain a person
+
+
+def _area(points) -> float:
+    """Shoelace area of a polygon."""
+    return abs(sum(points[i][0] * points[(i + 1) % len(points)][1] - points[(i + 1) % len(points)][0] * points[i][1]
+                   for i in range(len(points)))) / 2
+
+
 def _coordinate(value, name: str) -> float:
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         raise CommandError(f"{name} must be a number")
@@ -68,6 +77,10 @@ def _zone(raw) -> Zone:
         raise CommandError(f"zone {zone_id}: a polygon needs 3-{MAX_VERTICES} points")
     if kind == "line" and len(points) != 2:
         raise CommandError(f"zone {zone_id}: a line needs exactly 2 points")
+    if kind == "line" and points[0] == points[1]:
+        raise CommandError(f"zone {zone_id}: a line needs two different points")
+    if kind == "polygon" and _area(points) < MIN_AREA:
+        raise CommandError(f"zone {zone_id}: the polygon has no area")
 
     dwell = raw.get("dwell_s")
     if dwell is not None:

@@ -70,3 +70,12 @@ def test_line_side_sign_flips_across_the_line():
 
 def test_anchor_is_the_bottom_centre_of_the_box_normalized():
     assert anchor_point((100, 50, 300, 250), width=400, height=500) == (0.5, 0.5)
+
+
+@pytest.mark.parametrize("bad", [
+    [{"id": "a", "kind": "line", "points": [[0.5, 0.5], [0.5, 0.5]]}],                    # zero length
+    [{"id": "a", "kind": "polygon", "points": [[0.1, 0.1], [0.5, 0.5], [0.9, 0.9]]}],      # zero area
+])
+def test_degenerate_shapes_are_rejected(bad):
+    with pytest.raises(CommandError):
+        parse_zones(bad)

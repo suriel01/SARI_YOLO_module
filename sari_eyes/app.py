@@ -125,6 +125,8 @@ class EyesNode:
         self.tamper = TamperDetector()
         self.intrusion = IntrusionTimer()
         self.rules = RuleEngine()
+        self._rule_zones: tuple = ()
+        self._warned_no_tracker = False
         self._last_motion = float("-inf")
         self._settle_epoch = self.state.motion_epoch
         self.ptz = HikvisionPTZ(settings.camera_ip, settings.camera_user, settings.camera_password, state=self.state)
@@ -147,6 +149,21 @@ class EyesNode:
         logger.warning("Zone rule %s in %s (track %s); queueing alert", event.rule, event.zone_id, event.track_id)
         self.dispatcher.submit(build_rule_payload(
             node_id=self.settings.node_id, camera_id=CAMERA_ID, event=event, snapshot_b64=encode_snapshot(frame)))
+
+    def _active_zones(self) -> tuple:
+        """Enabled zones, or () when rules cannot run. Any change of the zone set restarts every rule."""
+        zones = tuple(z for z in self.state.zone_config()[0] if z.enabled)
+        if zones and self.settings.tracker is None:
+            if not self._warned_no_tracker:
+                logger.warning("Zones are configured but TRACKER=off: zone rules need tracker ids; "
+                               "keeping the whole-frame 5 s rule")
+                self._warned_no_tracker = True
+            zones = ()
+        if zones != self._rule_zones:
+            self.rules.reset()       # a redrawn zone must not turn a standing person into a crossing
+            self.intrusion.reset()   # the whole-frame count restarts when it takes over again
+            self._rule_zones = zones
+        return zones
 
     def _camera_settled(self, now: float) -> bool:
         """False while the camera moves and for ZONE_SETTLE_S after it stopped."""
@@ -201,9 +218,14 @@ class EyesNode:
             stale = stale or (self._seen_reopens is not None and reopens != self._seen_reopens)
             self._seen_reopens = reopens
         self._seen_motion = motion
-        if stale and detector is not None and hasattr(detector, "reset"):
-            detector.reset()
+        if stale:
+            self.rules.reset()  # track ids restart after a tracker reset: old per-track state is wrong
             self._locked_id = None
+            if detector is not None and hasattr(detector, "reset"):
+                try:
+                    detector.reset()
+                except Exception:
+                    logger.exception("Tracker reset failed")
 
     # --- per frame ---
     def process(self, frame, detector: Optional[PersonDetector], now: Optional[float] = None) -> int:
@@ -224,7 +246,8 @@ class EyesNode:
                 detections = detector.detect(frame, self.state.confidence_threshold)
             except Exception:
                 logger.exception("Inference failed")
-        alerting = self.intrusion.is_alerting(now)
+        zones = self._active_zones()
+        alerting = not zones and self.intrusion.is_alerting(now)
         for d in detections:
             color = (0, 0, 255) if alerting else (0, 255, 0)
             x1, y1, x2, y2 = d.bbox
@@ -237,7 +260,6 @@ class EyesNode:
         target = pick_target(detections, cx, cy, locked_id=self._locked_id)
         self._locked_id = target.track_id if target is not None else None
         self._track(target, cx, cy, now)
-        zones = [z for z in self.state.zone_config()[0] if z.enabled]
         if zones:  # zone rules replace the whole-frame presence rule
             self._apply_zones(zones, detections, annotated, annotated, w, h, now)
         else:

@@ -33,7 +33,6 @@ class _Track:
     last_seen: float
     side: Dict[str, int] = field(default_factory=dict)            # line id -> +1 / -1
     inside_since: Dict[str, float] = field(default_factory=dict)  # polygon id -> entry time
-    fired: Dict[Tuple[str, str], float] = field(default_factory=dict)
 
 
 def _segment_side(point, a, b) -> Tuple[int, bool]:
@@ -53,20 +52,26 @@ class RuleEngine:
         self.track_ttl_s = track_ttl_s
         self.rearm_s = rearm_s
         self._tracks: Dict[int, _Track] = {}
+        # (track, zone, rule) -> last time it fired; kept for rearm_s even after the track is pruned,
+        # so a person whose confidence dips below the threshold does not alert again on return.
+        self._fired: Dict[Tuple[int, str, str], float] = {}
 
     def reset(self) -> None:
         self._tracks.clear()
+        self._fired.clear()
 
-    def _fire(self, track: _Track, zone_id: str, rule: str, now: float) -> bool:
-        last = track.fired.get((zone_id, rule))
+    def _fire(self, track_id: int, zone_id: str, rule: str, now: float) -> bool:
+        key = (track_id, zone_id, rule)
+        last = self._fired.get(key)
         if last is not None and now - last < self.rearm_s:
             return False
-        track.fired[(zone_id, rule)] = now
+        self._fired[key] = now
         return True
 
     def evaluate(self, detections: Sequence[Detection], zones: Sequence[Zone], width: int, height: int,
                  now: float) -> List[RuleEvent]:
         self._tracks = {tid: t for tid, t in self._tracks.items() if now - t.last_seen <= self.track_ttl_s}
+        self._fired = {k: t for k, t in self._fired.items() if now - t < self.rearm_s}
         events: List[RuleEvent] = []
         for d in detections:
             if d.track_id is None:
@@ -90,11 +95,11 @@ class RuleEngine:
         entered = zone.zone_id not in track.inside_since
         since = track.inside_since.setdefault(zone.zone_id, now)
         if zone.dwell_s is None:
-            if entered and self._fire(track, zone.zone_id, "zone_entry", now):
+            if entered and self._fire(d.track_id, zone.zone_id, "zone_entry", now):
                 return [RuleEvent("zone_entry", zone.zone_id, d.track_id, d.confidence)]
             return []
         dwell = now - since
-        if dwell >= zone.dwell_s and self._fire(track, zone.zone_id, "loitering", now):
+        if dwell >= zone.dwell_s and self._fire(d.track_id, zone.zone_id, "loitering", now):
             return [RuleEvent("loitering", zone.zone_id, d.track_id, d.confidence, dwell_s=round(dwell, 1))]
         return []
 
@@ -107,6 +112,6 @@ class RuleEngine:
         if previous is None or previous == side or not alongside:
             return []
         direction = "a_to_b" if previous > 0 else "b_to_a"
-        if zone.direction not in ("any", direction) or not self._fire(track, zone.zone_id, f"line_crossing:{direction}", now):
+        if zone.direction not in ("any", direction) or not self._fire(d.track_id, zone.zone_id, f"line_crossing:{direction}", now):
             return []
         return [RuleEvent("line_crossing", zone.zone_id, d.track_id, d.confidence, direction=direction)]

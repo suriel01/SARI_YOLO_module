@@ -16,7 +16,7 @@ Especificar el flujo de inferencia acelerada por GPU, el seguimiento PTZ Hikvisi
 ## 2. Inferencia y Tracking PTZ
 - **Modelo**: Ultralytics YOLO26n compilado a motor TensorRT FP16 (`model_cache/yolo26n.engine`).
 - **Clase Objetivo**: `person` (ID 0).
-- **Seguimiento de objetos**: tracker de Ultralytics (`TRACKER=bytetrack` por defecto, `botsort` u `off`). Cada persona recibe un `track_id` estable mientras el tracker la mantiene. El tracker se reinicia cuando la cámara empieza a moverse (pan, tilt o zoom) o cuando el stream RTSP se reabre. El seguimiento PTZ prefiere el `track_id` que ya sigue antes que una persona nueva más cercana al centro.
+- **Seguimiento de objetos**: tracker de Ultralytics (`TRACKER=bytetrack` por defecto, `botsort` u `off`). Cada persona recibe un `track_id` estable mientras el tracker la mantiene. El tracker se reinicia cuando la cámara empieza un movimiento que el propio nodo ordena (pan, tilt o zoom) o cuando el stream RTSP se reabre. Los movimientos externos (patrullas o presets de la cámara, su interfaz web, otro cliente ISAPI) no se detectan. Mientras no haya un reinicio, el seguimiento PTZ prefiere el `track_id` que ya sigue antes que una persona nueva más cercana al centro; cada reinicio libera ese bloqueo.
 - **Frecuencia Inferencia**: ~25-35 FPS en NVIDIA Jetson Orin Nano.
 - **Frecuencia Comandos PTZ**: 25 Hz (`cooldown = 0.04s`), `deadzone = 0.08` horizontal/vertical.
 - **Persistencia de Detección**: Requiere detección sostenida de al menos 5.0 segundos continuos para calificar como evento de intrusión (evitando falsos positivos transitorios).
@@ -136,7 +136,7 @@ Todas las rutas exigen el token `EYES_STREAM_TOKEN` (mín. 16 caracteres) en la 
   ```
 - Reglas de validación:
   - `id` en minúsculas `[a-z0-9_-]`, de 1 a 32 caracteres y único.
-  - `kind` es `polygon` (de 3 a 32 puntos) o `line` (exactamente 2 puntos).
+  - `kind` es `polygon` (de 3 a 32 puntos, con área) o `line` (exactamente 2 puntos distintos).
   - `dwell_s` va de 1 a 3600 s y solo aplica a polígonos.
   - `direction` es `any`, `a_to_b` o `b_to_a`, y solo aplica a líneas.
   - `enabled` es booleano.
@@ -151,7 +151,9 @@ Todas las rutas exigen el token `EYES_STREAM_TOKEN` (mín. 16 caracteres) en la 
     - El lado A queda a la derecha de la flecha que va del punto 1 al punto 2, vista en pantalla.
     - `a_to_b` significa que la persona pasó del lado A al lado B.
     - Una franja de 1 % alrededor de la línea absorbe el temblor de la caja.
-  - **Repetición** — cada combinación de persona, zona y regla dispara como máximo una vez cada 30 s.
-  - **Olvido de personas** — una persona que no se ve durante 3 s se olvida.
+  - **Repetición** — cada combinación de persona, zona, regla (y dirección, en las líneas) dispara como máximo una vez cada 30 s. Ese límite se conserva aunque la persona baje un momento del umbral de confianza.
+  - **Olvido de personas** — una persona que no se ve durante 3 s se olvida (con confianza bajo el umbral también cuenta como no vista). El merodeo vuelve a contar desde cero en ese caso.
+  - **Zonas sin tracker** — con `TRACKER=off` las zonas se guardan pero no se aplican: sigue la regla de 5 s de cuadro completo y se registra una advertencia.
+  - **Cambio de zonas** — recibir un conjunto de zonas distinto reinicia todas las reglas y el conteo de 5 s, para que una zona redibujada no convierta a una persona quieta en un cruce.
 - **Cámara en movimiento**: las zonas están dibujadas para una vista fija. Mientras la cámara se mueve (pan, tilt o zoom), y durante 2 s después de detenerse, las reglas quedan suspendidas y se olvidan las personas. El video muestra `ZONES PAUSED (camera moving)`. Decisión del propietario: suspenderlas al moverse.
-- **Regla de 5 s de cuadro completo** (`persona_mas_de_5s`): solo se aplica mientras la cámara no tenga zonas habilitadas. Con zonas, solo las reglas de zona generan alertas.
+- **Regla de 5 s de cuadro completo** (`persona_mas_de_5s`): solo se aplica mientras la cámara no tenga zonas habilitadas, o cuando el tracker está apagado. Con zonas activas, solo las reglas de zona generan alertas. Consecuencia: si además el seguimiento automático está habilitado y moviendo la cámara, no se generan alertas de persona mientras se mueve.

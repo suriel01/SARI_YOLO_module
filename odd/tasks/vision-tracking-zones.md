@@ -34,7 +34,7 @@ Branch: `feat/vision-tracking-zones` (off `chore/eyes-hardening`, PR #1). Delive
 | U1 | S1 | inline | done; verifier PASS after one correction | `b41b643` + fix `71056fb` |
 | U2 | S2 | inline | done (14 tests RED→GREEN, 250 pass; Jetson TensorRT check OK) | see git log |
 | U3 | S3 | inline | done (RED→GREEN, 287 pass) | see git log |
-| U4 | S4 | inline | done (RED→GREEN, 301 pass) | see git log |
+| U4 | S4 | inline | done; 3 verifiers, one correction batch (309 pass) | `19f516b` + fix (see git log) |
 | U8 | S5 | inline | blocked (owner decision) | |
 
 ## Log
@@ -62,3 +62,20 @@ Branch: `feat/vision-tracking-zones` (off `chore/eyes-hardening`, PR #1). Delive
 - L8 (2026-12-15) owner, on what zones do while the camera moves: "Suspenderlas al moverse".
   - Assumptions A and B (see S4) were taken without a question; the owner can reverse either.
   - Brain follow-up U6: read `zone_id` and `rule` and pass the zone into the alarm `Detection`. Until then the brain treats zone alerts as plain intrusions.
+- L9 Three verifiers on U2-U4 (tracker, rules, wiring). They found 5 blockers, all fixed in one batch and pinned by tests:
+  - With `TRACKER=off`, zones silenced every alert. Now zones need the tracker; otherwise the 5 s rule stays and a warning is logged.
+  - Redrawing a zone fired a crossing without movement. Any zone-set change now resets rules and the 5 s count.
+  - Confidence dips dropped the 30 s rearm. Rearm memory is now independent of the track TTL.
+  - The docs said rearm is per rule; it is per rule and direction, and the docs were fixed.
+  - The 5 s timer kept stale state while zones were active and could send a "1000 s" intrusion when zones were removed.
+
+  Advisories fixed as well: rule state resets on stream reopen (ids restart at 1); `detector.reset` is guarded; zero-length lines and zero-area polygons are rejected; the docs now state the sticky-lock and external-move limits.
+
+  Advisories left open:
+  - the segment check uses the frame anchor, not the interpolated crossing point;
+  - the 2 s settle counts from the last frame that saw motion;
+  - the 1 % band is not uniform on 16:9 frames;
+  - polygon edge points are classified arbitrarily;
+  - a disabled zone keeps its dwell time;
+  - loitering restarts after more than 3 s below the threshold;
+  - `config_version` is never published and its order is not enforced (brain follow-up).

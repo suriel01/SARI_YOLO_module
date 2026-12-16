@@ -34,5 +34,9 @@ class IntrusionTimer:
             return elapsed
         return None
 
+    def reset(self) -> None:
+        """Forget any presence being counted (keeps the cooldown)."""
+        self._started = self._last_seen = None
+
     def is_alerting(self, now: float) -> bool:
         return self._started is not None and now - self._started >= self.trigger_s

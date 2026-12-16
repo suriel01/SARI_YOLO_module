@@ -329,3 +329,58 @@ def test_disabled_zones_do_nothing(monkeypatch, tmp_path):
     node.state.set_zones(parse_zones([dict(DOOR, enabled=False)]), 1)
     node.process(frame, FakeDetector([tracked(person)]), now=0.0)
     assert alerts_of(node) == []
+
+
+# --- verifier blockers (U2-U4) --------------------------------------------------------------------
+LINE_CFG = {"id": "fence", "kind": "line", "points": [[0, 0.5], [1, 0.5]]}
+
+
+def test_zone_change_never_fires_without_movement(monkeypatch, tmp_path):
+    node, frame, _ = make_node(monkeypatch, tmp_path)
+    still = Detection(0.9, (300, 200, 340, 288), track_id=1)  # anchor (0.5, 0.8) on a 640x360 frame
+    node.state.set_zones(parse_zones([LINE_CFG]), 1)
+    for t in (0.0, 0.5, 1.0):
+        node.process(frame, FakeDetector([still]), now=t)
+    node.state.set_zones(parse_zones([dict(LINE_CFG, points=[[1, 0.5], [0, 0.5]])]), 2)  # same id, reversed
+    node.process(frame, FakeDetector([still]), now=1.5)
+    node.state.set_zones(parse_zones([dict(LINE_CFG, points=[[0, 0.9], [1, 0.9]])]), 3)  # moved past the person
+    node.process(frame, FakeDetector([still]), now=2.0)
+    assert alerts_of(node) == []
+
+
+def test_zones_need_the_tracker_otherwise_the_five_second_rule_stays(monkeypatch, tmp_path, caplog):
+    node, frame, person = make_node(monkeypatch, tmp_path, TRACKER="off")
+    node.state.set_zones(parse_zones([DOOR]), 1)
+    with caplog.at_level(logging.WARNING):
+        for second in range(7):
+            frame[0, 0, 0] = second
+            node.process(frame.copy(), FakeDetector([person]), now=float(second))
+    assert [a["reason"] for a in alerts_of(node)] == ["persona_mas_de_5s"]
+    assert "TRACKER" in caplog.text
+
+
+def test_whole_frame_timer_restarts_when_zones_go_away(monkeypatch, tmp_path):
+    node, frame, person = make_node(monkeypatch, tmp_path)
+    for t in range(4):
+        frame[0, 0, 0] = t
+        node.process(frame.copy(), FakeDetector([person]), now=float(t))
+    node.state.set_zones(parse_zones([dict(DOOR, points=[[0, 0.9], [0.1, 0.9], [0.1, 1]])]), 1)
+    frame[0, 0, 0] = 60
+    node.process(frame.copy(), FakeDetector([tracked(person)]), now=60.0)
+    assert node.intrusion.is_alerting(60.0) is False
+    node.state.set_zones((), 2)
+    frame[0, 0, 0] = 99
+    node.process(frame.copy(), FakeDetector([person]), now=1000.0)
+    assert alerts_of(node) == []  # one sighting is not five seconds of presence
+
+
+def test_stream_reopen_also_forgets_rule_state(monkeypatch, tmp_path):
+    node, frame, _ = make_node(monkeypatch, tmp_path)
+    node.state.set_zones(parse_zones([LINE_CFG]), 1)
+    det = ResettableDetector([Detection(0.9, (300, 10, 340, 90), track_id=1)])   # above the line
+    node.sync_tracker(det, reopens=1)
+    node.process(frame, det, now=0.0)
+    node.sync_tracker(det, reopens=2)                                            # ids restart at 1
+    det.dets = [Detection(0.9, (300, 200, 340, 300), track_id=1)]                # someone else, below
+    node.process(frame, det, now=1.0)
+    assert alerts_of(node) == []
