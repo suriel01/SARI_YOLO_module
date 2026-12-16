@@ -171,3 +171,19 @@ def test_auto_tracking_flag_parses_booleans(raw, expected):
 def test_auto_tracking_flag_rejects_garbage():
     with pytest.raises(ConfigError, match="PTZ_AUTO_TRACKING_ALLOWED"):
         load_settings(base_env(PTZ_AUTO_TRACKING_ALLOWED="maybe"))
+
+
+@pytest.mark.parametrize("raw,expected", [(None, "bytetrack.yaml"), ("bytetrack", "bytetrack.yaml"),
+                                          ("BoTSORT", "botsort.yaml"), ("off", None)])
+def test_tracker_setting(raw, expected):
+    assert load_settings(base_env(TRACKER=raw)).tracker == expected
+
+
+def test_tracker_setting_rejects_unknown_names():
+    with pytest.raises(ConfigError, match="TRACKER"):
+        load_settings(base_env(TRACKER="deepsort"))
+
+
+def test_tracker_dependency_is_pinned():
+    pins = [l for l in (ROOT / "requirements.txt").read_text(encoding="utf-8").splitlines() if l.startswith("lap==")]
+    assert pins, "Ultralytics pip-installs lap at runtime otherwise, which fails in the unprivileged container"

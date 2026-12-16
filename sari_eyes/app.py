@@ -121,6 +121,9 @@ class EyesNode:
         self.topics = mqtt_transport.Topics(settings.node_id)
         self._moving = False
         self._last_ptz = 0.0
+        self._locked_id = None
+        self._seen_motion = self.state.motion_epoch
+        self._seen_reopens = None
 
     # --- alerts ---
     def _alert_intrusion(self, duration: float, confidence: float, frame) -> None:
@@ -153,6 +156,18 @@ class EyesNode:
             self.ptz.move(pan, tilt)
             self._last_ptz, self._moving = now, True
 
+    def sync_tracker(self, detector, reopens: Optional[int] = None) -> None:
+        """Reset the tracker when the picture stopped continuing: the camera moved or the stream reopened."""
+        motion = self.state.motion_epoch
+        stale = motion != self._seen_motion
+        if reopens is not None:
+            stale = stale or (self._seen_reopens is not None and reopens != self._seen_reopens)
+            self._seen_reopens = reopens
+        self._seen_motion = motion
+        if stale and detector is not None and hasattr(detector, "reset"):
+            detector.reset()
+            self._locked_id = None
+
     # --- per frame ---
     def process(self, frame, detector: Optional[PersonDetector], now: Optional[float] = None) -> int:
         now = time.time() if now is None else now
@@ -166,6 +181,7 @@ class EyesNode:
         cv2.drawMarker(annotated, (cx, cy), (0, 255, 255), cv2.MARKER_CROSS, 20, 2)
 
         detections = []
+        self.sync_tracker(detector)
         if detector is not None:
             try:
                 detections = detector.detect(frame, self.state.confidence_threshold)
@@ -181,7 +197,8 @@ class EyesNode:
         if alerting and detections:
             cv2.putText(annotated, "!!! INTRUSION !!!", (20, 40), cv2.FONT_HERSHEY_SIMPLEX, 0.9, (0, 0, 255), 3)
 
-        target = pick_target(detections, cx, cy)
+        target = pick_target(detections, cx, cy, locked_id=self._locked_id)
+        self._locked_id = target.track_id if target is not None else None
         self._track(target, cx, cy, now)
         duration = self.intrusion.update(target is not None, now)
         if duration is not None:
@@ -213,7 +230,7 @@ class EyesNode:
         self.dispatcher.start()
 
         model = load_model(os.environ.get("MODEL_CACHE_DIR", "model_cache"))
-        detector = PersonDetector(model) if model is not None else None
+        detector = PersonDetector(model, tracker=self.settings.tracker) if model is not None else None
         capture = ThreadedVideoCapture(self.settings.rtsp_url).start()
 
         frames, started, last_count = 0, time.time(), 0
@@ -226,6 +243,7 @@ class EyesNode:
                         self._alert_tamper(reason)
                     time.sleep(0.005)
                     continue
+                self.sync_tracker(detector, reopens=capture.reopens)
                 last_count = self.safe_process(frame, detector)
                 frames += 1
                 elapsed = time.time() - started

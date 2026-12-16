@@ -82,6 +82,16 @@ def as_bool(env: Mapping[str, str], name: str, default: bool) -> bool:
     raise ConfigError(f"{name} must be true or false")
 
 
+TRACKERS = {"bytetrack": "bytetrack.yaml", "botsort": "botsort.yaml", "off": None}
+
+
+def tracker_config(env: Mapping[str, str]) -> Optional[str]:
+    name = (optional(env, "TRACKER", "bytetrack") or "").lower()
+    if name not in TRACKERS:
+        raise ConfigError(f"TRACKER must be one of {', '.join(TRACKERS)}")
+    return TRACKERS[name]
+
+
 def _reject_legacy_names(env: Mapping[str, str]) -> None:
     for legacy, canonical in LEGACY_NAMES.items():
         if _value(env, legacy) is not None:
@@ -118,6 +128,7 @@ class Settings:
     stream_port: int = 8080
     # The camera never moves on its own unless the owner opts in (it blurred the image before).
     ptz_auto_tracking_allowed: bool = False
+    tracker: Optional[str] = "bytetrack.yaml"  # Ultralytics tracker config; None disables tracking ids
 
     @property
     def rtsp_url(self) -> str:
@@ -162,4 +173,5 @@ def load_settings(env: Optional[Mapping[str, str]] = None) -> Settings:
         confidence_threshold=as_float(env, "CONFIDENCE_THRESHOLD", 0.70),
         stream_port=as_int(env, "STREAM_PORT", 8080),
         ptz_auto_tracking_allowed=as_bool(env, "PTZ_AUTO_TRACKING_ALLOWED", False),
+        tracker=tracker_config(env),
     )

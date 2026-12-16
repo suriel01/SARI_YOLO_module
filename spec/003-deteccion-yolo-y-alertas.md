@@ -16,6 +16,7 @@ Especificar el flujo de inferencia acelerada por GPU, el seguimiento PTZ Hikvisi
 ## 2. Inferencia y Tracking PTZ
 - **Modelo**: Ultralytics YOLO26n compilado a motor TensorRT FP16 (`model_cache/yolo26n.engine`).
 - **Clase Objetivo**: `person` (ID 0).
+- **Seguimiento de objetos**: tracker de Ultralytics (`TRACKER=bytetrack` por defecto, `botsort` u `off`). Cada persona recibe un `track_id` estable mientras el tracker la mantiene. El tracker se reinicia cuando la cámara empieza a moverse (pan, tilt o zoom) o cuando el stream RTSP se reabre. El seguimiento PTZ prefiere el `track_id` que ya sigue antes que una persona nueva más cercana al centro.
 - **Frecuencia Inferencia**: ~25-35 FPS en NVIDIA Jetson Orin Nano.
 - **Frecuencia Comandos PTZ**: 25 Hz (`cooldown = 0.04s`), `deadzone = 0.08` horizontal/vertical.
 - **Persistencia de Detección**: Requiere detección sostenida de al menos 5.0 segundos continuos para calificar como evento de intrusión (evitando falsos positivos transitorios).

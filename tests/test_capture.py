@@ -88,3 +88,15 @@ def test_capture_logs_never_contain_credentials(caplog):
 
 def test_waiting_frame_is_jpeg():
     assert waiting_frame("WAIT")[:2] == b"\xff\xd8"
+
+
+def test_reopens_count_every_new_session():
+    opened = []
+    def opener(url):
+        c = FakeCap([], opened=False)
+        opened.append(c)
+        return c
+    cap = ThreadedVideoCapture("rtsp://x", open_capture=opener, clock=Clock(), reconnect_delay_s=0)
+    assert cap.reopens == 1
+    cap._step()
+    assert cap.reopens == 2 == len(opened)

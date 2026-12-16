@@ -12,6 +12,8 @@ class NodeState:
         self._confidence = confidence
         self._pan = 0
         self._tilt = 0
+        self._zoom = 0
+        self._motion_epoch = 0  # +1 each time the camera starts moving (pan, tilt or zoom)
 
     @property
     def tracking_enabled(self) -> bool:
@@ -31,9 +33,17 @@ class NodeState:
         with self._lock:
             self._confidence = float(value)
 
-    def set_ptz(self, pan: int, tilt: int) -> None:
+    def set_ptz(self, pan: int, tilt: int, zoom: int = 0) -> None:
         with self._lock:
-            self._pan, self._tilt = pan, tilt
+            was_still = self._pan == 0 and self._tilt == 0 and self._zoom == 0
+            if was_still and (pan or tilt or zoom):
+                self._motion_epoch += 1
+            self._pan, self._tilt, self._zoom = pan, tilt, zoom
+
+    @property
+    def motion_epoch(self) -> int:
+        with self._lock:
+            return self._motion_epoch
 
     def ptz(self) -> Tuple[int, int]:
         with self._lock:

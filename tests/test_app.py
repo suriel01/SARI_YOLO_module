@@ -215,3 +215,32 @@ def test_legacy_active_key_is_ignored_with_a_warning(ctx, caplog):
         handle_with(ctx, T.config, {"active": True}, auto_tracking_allowed=True)
     assert ctx.state.tracking_enabled is True  # unchanged: the fixture starts with tracking on
     assert "active" in caplog.text
+# --- S2 tracker resets ----------------------------------------------------------------------------
+class ResettableDetector(FakeDetector):
+    def __init__(self, dets):
+        super().__init__(dets)
+        self.resets = 0
+
+    def reset(self):
+        self.resets += 1
+
+
+def test_camera_motion_resets_the_tracker(monkeypatch, tmp_path):
+    node, frame, person = make_node(monkeypatch, tmp_path)
+    det = ResettableDetector([person])
+    node.process(frame, det, now=0.0)
+    assert det.resets == 0
+    node.state.set_ptz(30, 0)  # e.g. a manual PTZ pulse
+    node.process(frame, det, now=1.0)
+    node.process(frame, det, now=2.0)
+    assert det.resets == 1
+
+
+def test_stream_reopen_resets_the_tracker(monkeypatch, tmp_path):
+    node, frame, person = make_node(monkeypatch, tmp_path)
+    det = ResettableDetector([person])
+    node.sync_tracker(det, reopens=1)
+    node.sync_tracker(det, reopens=1)
+    assert det.resets == 0
+    node.sync_tracker(det, reopens=2)
+    assert det.resets == 1

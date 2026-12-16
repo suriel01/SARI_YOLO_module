@@ -62,6 +62,7 @@ class ThreadedVideoCapture:
         self.running = False
         self.thread: Optional[threading.Thread] = None
         self.cap = None
+        self.reopens = 0
         self._reopen()
 
     def _reopen(self) -> None:
@@ -72,6 +73,7 @@ class ThreadedVideoCapture:
                 logger.debug("release of the previous capture failed", exc_info=True)
         logger.info("Opening RTSP stream %s", redact_url(self.rtsp_url))
         self.cap = self._open(self.rtsp_url)
+        self.reopens += 1  # a new session: frames no longer continue the previous ones
 
     def _step(self) -> None:
         """One iteration of the reader loop (separated for tests)."""

@@ -27,8 +27,8 @@ Branch: `feat/vision-tracking-zones` (off `chore/eyes-hardening`, PR #1). Delive
 
 | ID | Specs | Route | Status | Commit |
 |----|-------|-------|--------|--------|
-| U1 | S1 | inline | done (15 tests RED→GREEN, 234 pass) | see git log |
-| U2 | S2 | inline | pending | |
+| U1 | S1 | inline | done; verifier PASS after one correction | `b41b643` + fix `71056fb` |
+| U2 | S2 | inline | done (14 tests RED→GREEN, 250 pass; Jetson TensorRT check OK) | see git log |
 | U3 | S3 | inline | pending | |
 | U4 | S4 | inline | blocked (owner decisions) | |
 | U8 | S5 | inline | blocked (owner decision) | |
@@ -48,3 +48,10 @@ Branch: `feat/vision-tracking-zones` (off `chore/eyes-hardening`, PR #1). Delive
   - it is unaudited on the brain side.
   - U1 closes the Eyes side. The brain side (`/ptz` and `/tracking` outside `execute_physical_tool`, retained publish, UI assuming tracking on) is a brain follow-up.
 - L4 `.env.example` cannot be read or edited by the agent (local deny rule). The owner adds `PTZ_AUTO_TRACKING_ALLOWED=false` there; README documents it.
+- L5 U1 committed `b41b643`. RDD assess: high (escalated item 3), review granted by the owner; the in-process reviewers failed because the laptop `claude` CLI is signed out (`loggedIn: false`). All three slots are still offered. An independent verifier is running.
+- L6 U2 on the Jetson (throwaway container, scratch `/tmp/sari-u2-UAXvIx` removed): `yolo26n.engine` + `bytetrack.yaml` track and reset work; about 85 ms/frame on a blank 1280x720 frame including warm-up. `lap==0.5.14` installs as a wheel.
+- L7 Independent verifier on U1: every S1 clause PASS (58 probes, 48-case differential against `e338a7a`).
+  - Blockers B1 (config messages with nothing to apply returned False) and B2 (README omitted `config ptz_tracking`) were fixed in `71056fb` and pinned by tests.
+  - Advisory A1 is also fixed: `active` now logs a warning.
+  - Advisory A2 (brain follow-up): the node never publishes `auto_tracking`, so the brain and UI cannot show the real state; the brain still defaults tracking to on.
+  - The verifier scratch `/tmp/tmp.C5liPTSrj1` was removed.

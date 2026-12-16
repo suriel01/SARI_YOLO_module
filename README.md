@@ -54,6 +54,9 @@ start when one is missing. Key rules:
 - `PTZ_AUTO_TRACKING_ALLOWED` (default `false`): the camera never moves on its own. The node boots with
   auto-tracking off; with `true`, only a live (non-retained) command can turn it on: `sari/nodes/<id>/tracking`
   `{"enabled": true}` or `sari/nodes/<id>/config` `{"ptz_tracking": true}`. Disabling is always accepted. Manual PTZ commands are not affected.
+- `TRACKER` (default `bytetrack`; `botsort` or `off`): multi-object tracker that gives each person a
+  stable `track_id`. The tracker resets whenever the camera starts moving (pan, tilt or zoom) or the
+  RTSP stream reopens. It needs `lap` (pinned in `requirements.txt`); rebuild the image after pulling.
 - Old names `MQTT_PASS`, `MQTT_PORT` and `CEREBRO_PORT_HTTP` are rejected with a rename hint.
 
 ## Run (Jetson)
