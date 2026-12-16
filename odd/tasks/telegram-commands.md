@@ -17,7 +17,7 @@ Branch: `feat/camera-sources` (Eyes). Test runner: `.venv/bin/pytest -q`.
 | T3 | S5 | inline | done (7 tests, written right after the script: not RED-first) | see log |
 | T4 | S3-S5 | inline (Jetson deploy) | done: /capture confirmed by the owner; /status crashed on an unreadable Jetson thermal zone | `81c8b3e` |
 | T5 | S4 | inline | done (RED 2 failed → GREEN) | `a8e10db` |
-| T6 | S1-S5 | inline | done (RED 16 failed → GREEN 479) | see L3 |
+| T6 | S1-S5 | inline | done (RED 16 failed → GREEN 479); blocker recheck RESOLVED; deployed, 4 nodes 10 FPS, detector_ok true | `02ffc28` |
 
 ## Log
 - L1 2026-12-16 user: "tambien teng oestos comandos para telegram has que funcionen exepto los de /start y /stop (esos eliminalos)" (screenshot of the bot menu: /start, /stop, /status, /capture). The brain is off, so the Jetson answers. Telegram allows one poller per token: the brain's polling must be off while this bot runs.
