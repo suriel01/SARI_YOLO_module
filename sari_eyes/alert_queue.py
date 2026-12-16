@@ -108,7 +108,7 @@ class AlertDispatcher:
         queue: DiskAlertQueue,
         *,
         deliver: Sequence[Callable[[dict], bool]],
-        telegram: Callable[[str], bool],
+        telegram: Optional[Callable[[str], bool]],
         node_id: str,
         clock: Callable[[], float] = time.time,
         backoff_base: float = 2.0,
@@ -154,7 +154,7 @@ class AlertDispatcher:
                 continue
             item.attempts += 1
             item.next_attempt = now + min(self.backoff_base * 2 ** (item.attempts - 1), self.backoff_max)
-            if not item.telegram_sent and now - item.created >= self.telegram_after_s:
+            if self.telegram is not None and not item.telegram_sent and now - item.created >= self.telegram_after_s:
                 try:
                     item.telegram_sent = bool(self.telegram(_fallback_text(self.node_id, item)))
                 except Exception as exc:

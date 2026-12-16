@@ -25,7 +25,8 @@ from .rules import RuleEngine
 from .state import NodeState
 from .stream import FrameBuffer, start_stream_server
 from .tamper import TamperDetector
-from .telegram import send_message
+from .telegram import send_message, send_photo
+from .telegram_alerts import TelegramAlertTransport
 from .transport import mqtt as mqtt_transport
 from .transport import rest as rest_transport
 
@@ -109,14 +110,58 @@ def start_stream_safely(settings: Settings, buffer: FrameBuffer):
         return None
 
 
-def build_dispatcher(settings: Settings) -> AlertDispatcher:
+class FanOutDispatcher:
+    """Submits every alert to several independent dispatchers (each with its own queue and retries)."""
+
+    def __init__(self, dispatchers) -> None:
+        self.dispatchers = list(dispatchers)
+
+    def submit(self, payload: dict) -> None:
+        for dispatcher in self.dispatchers:
+            dispatcher.submit(dict(payload))
+
+    def start(self) -> "FanOutDispatcher":
+        for dispatcher in self.dispatchers:
+            dispatcher.start()
+        return self
+
+    def stop(self) -> None:
+        for dispatcher in self.dispatchers:
+            dispatcher.stop()
+
+
+def _telegram_dispatcher(settings: Settings, directory: str) -> AlertDispatcher:
+    transport = TelegramAlertTransport(
+        settings.node_id,
+        photo=lambda jpeg, text: send_photo(jpeg, text, token=settings.telegram_token, chat_id=settings.telegram_chat_id),
+        text=lambda text: send_message(text, token=settings.telegram_token, chat_id=settings.telegram_chat_id),
+        min_interval_s=settings.telegram_min_interval_s,
+    )
+    return AlertDispatcher(DiskAlertQueue(directory), deliver=[transport], telegram=None, node_id=settings.node_id)
+
+
+def build_dispatcher(settings: Settings):
+    """ALERT_ROUTE: brain (default), telegram (no brain at all) or both (each with its own queue)."""
+    base = os.environ.get("ALERT_QUEUE_DIR", "alert_queue")
+    if settings.alert_route == "telegram":
+        return _telegram_dispatcher(settings, os.path.join(base, "telegram"))
+    brain = _brain_dispatcher(settings, base if settings.alert_route == "brain" else os.path.join(base, "brain"),
+                              text_fallback=settings.alert_route == "brain")
+    if settings.alert_route == "both":
+        return FanOutDispatcher([brain, _telegram_dispatcher(settings, os.path.join(base, "telegram"))])
+    return brain
+
+
+def _brain_dispatcher(settings: Settings, directory: str, text_fallback: bool) -> AlertDispatcher:
     return AlertDispatcher(
-        DiskAlertQueue(os.environ.get("ALERT_QUEUE_DIR", "alert_queue")),
+        DiskAlertQueue(directory),
         deliver=[
             lambda p: rest_transport.post_alert(settings, p),
             lambda p: mqtt_transport.publish_alert(settings, p),
         ],
-        telegram=lambda text: send_message(text, token=settings.telegram_token, chat_id=settings.telegram_chat_id),
+        # With "both" the photo already went to Telegram, so no extra text when the brain is down.
+        telegram=(lambda text: send_message(text, token=settings.telegram_token, chat_id=settings.telegram_chat_id))
+        if text_fallback else None,
         node_id=settings.node_id,
     )
 
@@ -298,8 +343,11 @@ class EyesNode:
             logger.exception("Frame processing failed; continuing with the next frame")
             return 0
 
-    def run(self) -> None:
-        self.frames.set(waiting_frame("CONNECTING TO CAMERA..."))
+    def start_commands(self) -> None:
+        """MQTT commands (zones, confidence, PTZ) come from the brain; a Telegram-only node has none."""
+        if self.settings.alert_route == "telegram":
+            logger.info("ALERT_ROUTE=telegram: running without the brain (no MQTT commands)")
+            return
         mqtt_transport.CommandListener(
             self.settings,
             lambda topic, raw, retained=False: handle_command(
@@ -307,6 +355,10 @@ class EyesNode:
                 auto_tracking_allowed=self.settings.ptz_auto_tracking_allowed,
                 ptz_enabled=self.settings.camera_ptz),
         ).start()
+
+    def run(self) -> None:
+        self.frames.set(waiting_frame("CONNECTING TO CAMERA..."))
+        self.start_commands()
         start_stream_safely(self.settings, self.frames)
         self.dispatcher.start()
 

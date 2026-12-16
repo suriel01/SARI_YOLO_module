@@ -109,6 +109,9 @@ def redact_url(url: str) -> str:
     return _CREDENTIALS_IN_URL.sub(r"\g<scheme>***@", url)
 
 
+# brain: alerts go to the brain (Telegram text only as a fallback); both: brain and a direct Telegram photo;
+# telegram: the node works without the brain and sends every alert to Telegram itself.
+ALERT_ROUTES = ("brain", "both", "telegram")
 CAMERA_PROFILES = ("hikvision", "dahua")
 CAMERA_STREAMS = ("main", "sub")
 MAX_CAMERA_CHANNEL = 999
@@ -150,17 +153,24 @@ def _ranged_int(env: Mapping[str, str], name: str, default: int, low: int, high:
     return value
 
 
+def _non_negative(env: Mapping[str, str], name: str, default: float) -> float:
+    value = as_float(env, name, default)
+    if value < 0:
+        raise ConfigError(f"{name} must be zero or more")
+    return value
+
+
 @dataclass(frozen=True)
 class Settings:
     node_id: str
-    mqtt_host: str
+    mqtt_host: Optional[str]  # brain settings are None with ALERT_ROUTE=telegram
     mqtt_port: int
-    mqtt_user: str
-    mqtt_password: str = field(repr=False)
+    mqtt_user: Optional[str]
+    mqtt_password: Optional[str] = field(repr=False)
     telegram_token: str = field(repr=False)
     telegram_chat_id: str = field(repr=False)
-    node_key: str = field(repr=False)
-    cerebro_http_event_url: str
+    node_key: Optional[str] = field(repr=False)
+    cerebro_http_event_url: Optional[str]
     stream_token: str = field(repr=False)
     mqtt_tls_ca: Optional[str] = None
     stream_bind: str = "0.0.0.0"
@@ -179,6 +189,8 @@ class Settings:
     camera_path: str = "/Streaming/Channels/101"
     camera_rtsp_url: Optional[str] = field(default=None, repr=False)  # may carry credentials
     camera_ptz: bool = True
+    alert_route: str = "brain"
+    telegram_min_interval_s: float = 60.0  # per event type, direct Telegram alerts only
 
     @property
     def rtsp_url(self) -> str:
@@ -194,8 +206,10 @@ def load_settings(env: Optional[Mapping[str, str]] = None) -> Settings:
     _reject_legacy_names(env)
 
     node_id = require(env, "JETSON_NODE_ID")
-    mqtt_user = require(env, "MQTT_USER")
-    if mqtt_user != node_id:
+    alert_route = _choice(env, "ALERT_ROUTE", ALERT_ROUTES)
+    brain = require if alert_route != "telegram" else optional  # a Telegram-only node needs no brain
+    mqtt_user = brain(env, "MQTT_USER")
+    if mqtt_user is not None and mqtt_user != node_id:
         # The broker ACL only lets user <id> publish on sari/nodes/<id>/..., so any other user is denied.
         raise ConfigError("MQTT_USER must equal JETSON_NODE_ID (broker ACL pattern sari/nodes/%u/...)")
 
@@ -227,14 +241,16 @@ def load_settings(env: Optional[Mapping[str, str]] = None) -> Settings:
                                 _camera_path_template(env)),
         camera_rtsp_url=full_url,
         camera_ptz=camera_ptz,
-        mqtt_host=require(env, "MQTT_BROKER_HOST"),
+        alert_route=alert_route,
+        telegram_min_interval_s=_non_negative(env, "TELEGRAM_MIN_INTERVAL_S", 60.0),
+        mqtt_host=brain(env, "MQTT_BROKER_HOST"),
         mqtt_port=as_int(env, "MQTT_BROKER_PORT", 8883 if tls_ca else 1883),
         mqtt_user=mqtt_user,
-        mqtt_password=require(env, "MQTT_PASSWORD"),
+        mqtt_password=brain(env, "MQTT_PASSWORD"),
         telegram_token=require(env, "TELEGRAM_BOT_TOKEN"),
         telegram_chat_id=require(env, "TELEGRAM_CHAT_ID"),
-        node_key=require(env, "SARI_NODE_KEY"),
-        cerebro_http_event_url=require(env, "CEREBRO_HTTP_EVENT_URL"),
+        node_key=brain(env, "SARI_NODE_KEY"),
+        cerebro_http_event_url=brain(env, "CEREBRO_HTTP_EVENT_URL"),
         stream_token=stream_token,
         mqtt_tls_ca=tls_ca,
         stream_bind=optional(env, "STREAM_BIND", "0.0.0.0"),

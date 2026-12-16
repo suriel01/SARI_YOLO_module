@@ -34,6 +34,7 @@ flowchart LR
 | `sari_eyes/intrusion.py` | "person present ≥ 5 s" alert timing |
 | `sari_eyes/tamper.py` | RTSP loss, black, occluded and frozen frame detection |
 | `sari_eyes/alerts.py`, `alert_queue.py` | Alert payloads; persistent queue, retry/backoff, Telegram fallback |
+| `sari_eyes/telegram_alerts.py` | Direct Telegram photo alerts for `ALERT_ROUTE=telegram` or `both` (rate-limited per event type) |
 | `sari_eyes/commands.py` | Validation of MQTT commands |
 | `sari_eyes/stream.py` | Token-protected MJPEG/snapshot server |
 | `sari_eyes/transport/` | REST (node key) and MQTT (per-node topics, TLS) transports |
@@ -90,6 +91,16 @@ python3 -m venv .venv && .venv/bin/pip install -r requirements-dev.txt
 ```
 
 Tests mock the camera, YOLO, the broker and HTTP; they do not need a Jetson.
+
+## Alert routes
+
+`ALERT_ROUTE` decides where a node sends its alerts:
+
+- `brain` (default): REST, then MQTT; a Telegram text only when the brain has been unreachable for 30 s.
+- `both`: the brain, plus a Telegram photo of every alert straight from the node (each route has its own queue and retries).
+- `telegram`: the node works without the brain. It needs only the camera, `TELEGRAM_BOT_TOKEN` and `TELEGRAM_CHAT_ID`; it takes no zone or PTZ commands, so it alerts on presence (the intrusion timer) and on camera tamper.
+
+Direct Telegram alerts send at most one alert per event type every `TELEGRAM_MIN_INTERVAL_S` (default 60).
 
 ## Several cameras on one Jetson
 

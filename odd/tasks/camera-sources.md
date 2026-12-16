@@ -25,6 +25,7 @@ Branch: `feat/camera-sources` (from `feat/vision-tracking-zones`). Delivery: ask
   - DVR `<DVR LAN IP>`, channels 1–4, credentials from the owner's private camera config (never printed or committed).
   - Each camera is a node with a running container on the Jetson that reads frames from its channel.
 - S6 (brain) Each new node needs a brain identity: an MQTT user in `mosquitto/config/passwd` and a key in `SARI_NODE_KEYS`. The owner provisions it with a script that never prints secrets. The brain must be running for alerts to arrive.
+- S7 (added 2026-12-16, L5) "quiero que lo ojos no dependan del cerebro y manden las alertas a telegram, quiero esa flesibilidad en mi sistema". `ALERT_ROUTE=brain|both|telegram` (default `brain`, unchanged behavior). With `telegram` no brain setting is required and no MQTT command listener starts. Telegram alerts carry the snapshot as a photo and are rate-limited per event type (`TELEGRAM_MIN_INTERVAL_S`, default 60).
 
 ## Tasks
 | ID | Specs | Route | Status | Evidence |
@@ -33,6 +34,7 @@ Branch: `feat/camera-sources` (from `feat/vision-tracking-zones`). Delivery: ask
 | T2 | S3 | inline | done (with T1) | `b4c96b3` |
 | T3 | S4 | inline | done (RED 11 → GREEN; compose renders) | `7f8c236` |
 | T4 | S6 | inline (brain repo) | script done (RED 6 → GREEN); owner run pending | brain `7de46ef` on `feat/eye-node-provisioning` |
+| T6 | S7 | inline | done (RED: collection error → GREEN 27) | see commit |
 | T5 | S5 | inline (Jetson deploy) | containers up and streaming; brain identity pending | see L4 |
 
 ## Log
@@ -56,3 +58,4 @@ Branch: `feat/camera-sources` (from `feat/vision-tracking-zones`). Delivery: ask
   - Jetson totals: RAM 5.6/7.6 GB, GPU 97 %, CPU about 55 %. Vision Qro cannot run at the same time.
   - Authenticated `/snapshot` returns 200 with 960x1080 frames showing the DVR overlays "Camera 01".."04"; without the token it returns 401.
   - MQTT shows "connection refused", because the brain is down.
+- L5 2026-12-16, user: "si entiendo eso por ahora el cerebro se queda sin conexion pero quiero que lo ojos no dependan del cerebro y manden las alertas a telegram, quiero esa flesibilidad en mi sistema." This adds S7 / T6. The user also asked for remote access from outside the house; rootless Tailscale was installed on the laptop and the Jetson (not part of this repo).
