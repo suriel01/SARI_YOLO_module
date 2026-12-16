@@ -60,6 +60,11 @@ Todas las rutas exigen el token `EYES_STREAM_TOKEN` (mín. 16 caracteres) en la 
     "snapshot": "<JPEG_BASE64>"
   }
   ```
+- **Reglas de zona** (§5.3.1): también llegan como `event_type: "intrusion"`, con `reason` igual a la regla y estos campos extra (el Cerebro ignora los que no conoce):
+  ```json
+  {"rule": "loitering", "zone_id": "patio", "track_id": 4, "dwell_s": 12.0, "direction": null}
+  ```
+  `rule` es `zone_entry` | `line_crossing` | `loitering`; `direction` (`a_to_b` | `b_to_a`) solo en cruces de línea; `dwell_s` solo en merodeo.
 - **Sabotaje**: `event_type: "tamper"` con `reason` = `rtsp_loss` | `black_frame` | `frozen_frame` | `occluded` (máx. una vez por minuto por motivo).
 
 ---
@@ -139,4 +144,14 @@ Todas las rutas exigen el token `EYES_STREAM_TOKEN` (mín. 16 caracteres) en la 
   - Las claves desconocidas dentro de una zona se ignoran.
 - `zones` reemplaza el conjunto completo de una sola vez; `[]` las borra todas.
 - Un `config` retenido sí aplica las zonas, porque no mueven la cámara.
-- En esta versión las zonas solo se reciben y se guardan; las reglas de entrada, cruce y merodeo llegan en una entrega posterior.
+- **Reglas por persona** (requieren el tracker; una persona sin `track_id` no dispara reglas):
+  - **Polígono sin `dwell_s`** — `zone_entry` cuando una persona entra, o aparece dentro.
+  - **Polígono con `dwell_s`** — `loitering` cuando la persona lleva `dwell_s` segundos seguidos dentro. Salir reinicia la cuenta, y este tipo de polígono no genera `zone_entry`.
+  - **Línea** — `line_crossing` cuando la persona pasa de un lado al otro dentro del tramo del segmento.
+    - El lado A queda a la derecha de la flecha que va del punto 1 al punto 2, vista en pantalla.
+    - `a_to_b` significa que la persona pasó del lado A al lado B.
+    - Una franja de 1 % alrededor de la línea absorbe el temblor de la caja.
+  - **Repetición** — cada combinación de persona, zona y regla dispara como máximo una vez cada 30 s.
+  - **Olvido de personas** — una persona que no se ve durante 3 s se olvida.
+- **Cámara en movimiento**: las zonas están dibujadas para una vista fija. Mientras la cámara se mueve (pan, tilt o zoom), y durante 2 s después de detenerse, las reglas quedan suspendidas y se olvidan las personas. El video muestra `ZONES PAUSED (camera moving)`. Decisión del propietario: suspenderlas al moverse.
+- **Regla de 5 s de cuadro completo** (`persona_mas_de_5s`): solo se aplica mientras la cámara no tenga zonas habilitadas. Con zonas, solo las reglas de zona generan alertas.

@@ -43,6 +43,11 @@ class NodeState:
             self._pan, self._tilt, self._zoom = pan, tilt, zoom
 
     @property
+    def is_moving(self) -> bool:
+        with self._lock:
+            return bool(self._pan or self._tilt or self._zoom)
+
+    @property
     def motion_epoch(self) -> int:
         with self._lock:
             return self._motion_epoch

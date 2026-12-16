@@ -20,7 +20,11 @@ Branch: `feat/vision-tracking-zones` (off `chore/eyes-hardening`, PR #1). Delive
   - Phase D: "polygon zones, line crossing and loitering (dwell time), configured per camera from the brain".
   - Config on `sari/nodes/<id>/config` accepts validated `zones` in normalized coordinates.
   - The whole message is rejected on any bad entry, and the swap is atomic.
-- **S4 Rule engine (U4).** Zone entry, line crossing and loitering per track produce alerts with `rule`, `zone_id`, `track_id`. Blocked on owner decisions (PTZ vs zones, siren semantics).
+- **S4 Rule engine (U4).**
+  - Zone entry, line crossing and loitering per track produce alerts with `rule`, `zone_id`, `track_id`.
+  - Owner decision (L8): "Suspenderlas al moverse". Rules pause while the camera moves and for 2 s after it stops.
+  - Assumption A (reversible): rule alerts are `event_type: "intrusion"` plus the zone context, so the brain decides the siren.
+  - Assumption B (reversible): the whole-frame 5 s rule applies only while no zone is enabled.
 - **S5 go2rtc source (U8).** Phase D: "Add go2rtc to restream RTSP once". Blocked on the container networking decision.
 
 ## Tasks
@@ -30,7 +34,7 @@ Branch: `feat/vision-tracking-zones` (off `chore/eyes-hardening`, PR #1). Delive
 | U1 | S1 | inline | done; verifier PASS after one correction | `b41b643` + fix `71056fb` |
 | U2 | S2 | inline | done (14 tests RED→GREEN, 250 pass; Jetson TensorRT check OK) | see git log |
 | U3 | S3 | inline | done (RED→GREEN, 287 pass) | see git log |
-| U4 | S4 | inline | blocked (owner decisions) | |
+| U4 | S4 | inline | done (RED→GREEN, 301 pass) | see git log |
 | U8 | S5 | inline | blocked (owner decision) | |
 
 ## Log
@@ -55,3 +59,6 @@ Branch: `feat/vision-tracking-zones` (off `chore/eyes-hardening`, PR #1). Delive
   - Advisory A1 is also fixed: `active` now logs a warning.
   - Advisory A2 (brain follow-up): the node never publishes `auto_tracking`, so the brain and UI cannot show the real state; the brain still defaults tracking to on.
   - The verifier scratch `/tmp/tmp.C5liPTSrj1` was removed.
+- L8 (2026-12-15) owner, on what zones do while the camera moves: "Suspenderlas al moverse".
+  - Assumptions A and B (see S4) were taken without a question; the owner can reverse either.
+  - Brain follow-up U6: read `zone_id` and `rule` and pass the zone into the alarm `Detection`. Until then the brain treats zone alerts as plain intrusions.

@@ -6,7 +6,9 @@ from unittest import mock
 import pytest
 
 from sari_eyes import app
+from sari_eyes.detector import Detection
 from sari_eyes.state import NodeState
+from sari_eyes.zones import parse_zones
 from sari_eyes.transport.mqtt import Topics
 
 T = Topics("Jetson-PTZ_1")
@@ -277,3 +279,53 @@ def test_large_zone_config_is_accepted_on_the_config_topic(ctx):
     assert len(raw) > 4096
     assert app.handle_command(T.config, raw, T, ctx.state, ctx.ptz, ctx.manual) is True
     assert len(ctx.state.zone_config()[0]) == 16
+
+
+# --- S4 rule engine wiring ------------------------------------------------------------------------
+DOOR = {"id": "door", "kind": "polygon", "points": [[0, 0], [1, 0], [1, 1], [0, 1]]}  # whole frame
+
+
+def tracked(person, track_id=1):
+    return Detection(person.confidence, person.bbox, track_id=track_id)
+
+
+def alerts_of(node):
+    return [c.args[0] for c in node.dispatcher.submit.call_args_list if c.args[0]["event_type"] == "intrusion"]
+
+
+def test_zone_entry_alerts_with_zone_context(monkeypatch, tmp_path):
+    node, frame, person = make_node(monkeypatch, tmp_path)
+    node.state.set_zones(parse_zones([DOOR]), 1)
+    node.process(frame, FakeDetector([tracked(person)]), now=0.0)
+    sent = alerts_of(node)
+    assert [(a["rule"], a["zone_id"], a["track_id"]) for a in sent] == [("zone_entry", "door", 1)]
+    assert sent[0]["snapshot"]
+
+
+def test_zones_replace_the_whole_frame_five_second_rule(monkeypatch, tmp_path):
+    node, frame, person = make_node(monkeypatch, tmp_path)
+    node.state.set_zones(parse_zones([{"id": "corner", "kind": "polygon",
+                                           "points": [[0, 0.9], [0.1, 0.9], [0.1, 1]]}]), 1)
+    for second in range(7):  # the person stands outside the only zone
+        frame[0, 0, 0] = second
+        node.process(frame.copy(), FakeDetector([tracked(person)]), now=float(second))
+    assert alerts_of(node) == []
+
+
+def test_rules_pause_while_the_camera_moves_and_shortly_after(monkeypatch, tmp_path):
+    node, frame, person = make_node(monkeypatch, tmp_path)
+    node.state.set_zones(parse_zones([DOOR]), 1)
+    node.state.set_ptz(30, 0)  # a manual PTZ pulse is moving the camera
+    node.process(frame, FakeDetector([tracked(person)]), now=0.0)
+    node.state.set_ptz(0, 0)   # stopped
+    node.process(frame, FakeDetector([tracked(person)]), now=0.5)
+    assert alerts_of(node) == []
+    node.process(frame, FakeDetector([tracked(person)]), now=0.5 + app.ZONE_SETTLE_S)
+    assert [a["rule"] for a in alerts_of(node)] == ["zone_entry"]
+
+
+def test_disabled_zones_do_nothing(monkeypatch, tmp_path):
+    node, frame, person = make_node(monkeypatch, tmp_path)
+    node.state.set_zones(parse_zones([dict(DOOR, enabled=False)]), 1)
+    node.process(frame, FakeDetector([tracked(person)]), now=0.0)
+    assert alerts_of(node) == []

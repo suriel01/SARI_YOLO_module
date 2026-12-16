@@ -11,15 +11,17 @@ import time
 from typing import Optional
 
 import cv2
+import numpy as np
 
 from . import commands
 from .alert_queue import AlertDispatcher, DiskAlertQueue
-from .alerts import build_alert_payload, build_tamper_payload, encode_snapshot
+from .alerts import build_alert_payload, build_rule_payload, build_tamper_payload, encode_snapshot
 from .capture import ThreadedVideoCapture, waiting_frame
 from .config import ConfigError, Settings, load_settings
 from .detector import PersonDetector, load_model, pick_target
 from .intrusion import IntrusionTimer
 from .ptz import HikvisionPTZ, ManualPtz, tracking_speed
+from .rules import RuleEngine
 from .state import NodeState
 from .stream import FrameBuffer, start_stream_server
 from .tamper import TamperDetector
@@ -32,6 +34,8 @@ logger = logging.getLogger("sari_eyes")
 CAMERA_ID = "PTZ_1"
 PTZ_COOLDOWN_S = 0.04
 PREVIEW_WIDTH = 1280
+# Zones are drawn for one fixed view: rules pause while the camera moves and this long after it stops.
+ZONE_SETTLE_S = 2.0
 
 
 def handle_command(topic: str, raw: bytes, topics: mqtt_transport.Topics, state: NodeState,
@@ -120,6 +124,9 @@ class EyesNode:
         self.dispatcher = build_dispatcher(settings)
         self.tamper = TamperDetector()
         self.intrusion = IntrusionTimer()
+        self.rules = RuleEngine()
+        self._last_motion = float("-inf")
+        self._settle_epoch = self.state.motion_epoch
         self.ptz = HikvisionPTZ(settings.camera_ip, settings.camera_user, settings.camera_password, state=self.state)
         self.manual = ManualPtz(self.ptz)
         self.topics = mqtt_transport.Topics(settings.node_id)
@@ -135,6 +142,32 @@ class EyesNode:
         self.dispatcher.submit(build_alert_payload(
             node_id=self.settings.node_id, camera_id=CAMERA_ID, reason="persona_mas_de_5s",
             duration=duration, confidence=confidence, snapshot_b64=encode_snapshot(frame)))
+
+    def _alert_rule(self, event, frame) -> None:
+        logger.warning("Zone rule %s in %s (track %s); queueing alert", event.rule, event.zone_id, event.track_id)
+        self.dispatcher.submit(build_rule_payload(
+            node_id=self.settings.node_id, camera_id=CAMERA_ID, event=event, snapshot_b64=encode_snapshot(frame)))
+
+    def _camera_settled(self, now: float) -> bool:
+        """False while the camera moves and for ZONE_SETTLE_S after it stopped."""
+        epoch = self.state.motion_epoch
+        if self.state.is_moving or epoch != self._settle_epoch:
+            self._last_motion, self._settle_epoch = now, epoch
+        return now - self._last_motion >= ZONE_SETTLE_S
+
+    def _apply_zones(self, zones, detections, annotated, frame, w: int, h: int, now: float) -> None:
+        settled = self._camera_settled(now)
+        color = (0, 200, 255) if settled else (128, 128, 128)
+        for zone in zones:
+            pts = np.array([(int(x * w), int(y * h)) for x, y in zone.points], dtype=np.int32)
+            cv2.polylines(annotated, [pts], zone.kind == "polygon", color, 2)
+        if not settled:
+            self.rules.reset()
+            cv2.putText(annotated, "ZONES PAUSED (camera moving)", (20, h - 20), cv2.FONT_HERSHEY_SIMPLEX,
+                        0.7, color, 2)
+            return
+        for event in self.rules.evaluate(detections, zones, w, h, now):
+            self._alert_rule(event, frame)
 
     def _alert_tamper(self, reason: str, frame=None) -> None:
         logger.warning("Camera tamper detected: %s", reason)
@@ -204,9 +237,13 @@ class EyesNode:
         target = pick_target(detections, cx, cy, locked_id=self._locked_id)
         self._locked_id = target.track_id if target is not None else None
         self._track(target, cx, cy, now)
-        duration = self.intrusion.update(target is not None, now)
-        if duration is not None:
-            self._alert_intrusion(duration, target.confidence, annotated)
+        zones = [z for z in self.state.zone_config()[0] if z.enabled]
+        if zones:  # zone rules replace the whole-frame presence rule
+            self._apply_zones(zones, detections, annotated, annotated, w, h, now)
+        else:
+            duration = self.intrusion.update(target is not None, now)
+            if duration is not None:
+                self._alert_intrusion(duration, target.confidence, annotated)
 
         preview = cv2.resize(annotated, (PREVIEW_WIDTH, int(h * PREVIEW_WIDTH / w))) if w > PREVIEW_WIDTH else annotated
         ok, jpeg = cv2.imencode(".jpg", preview, [int(cv2.IMWRITE_JPEG_QUALITY), 75])

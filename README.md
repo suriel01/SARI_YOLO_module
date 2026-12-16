@@ -57,6 +57,8 @@ start when one is missing. Key rules:
 - `TRACKER` (default `bytetrack`; `botsort` or `off`): multi-object tracker that gives each person a
   stable `track_id`. The tracker resets whenever the camera starts moving (pan, tilt or zoom) or the
   RTSP stream reopens. It needs `lap` (pinned in `requirements.txt`); rebuild the image after pulling.
+- Zones, lines and loitering times come from the brain on `sari/nodes/<id>/config` (spec 003 §5.3.1). With
+  zones enabled they replace the whole-frame 5 s rule; they pause while the camera moves and 2 s after.
 - Old names `MQTT_PASS`, `MQTT_PORT` and `CEREBRO_PORT_HTTP` are rejected with a rename hint.
 
 ## Run (Jetson)
