@@ -290,3 +290,31 @@ def test_host_status_reads_proc_files(tmp_path):
 def test_host_status_unknown_when_unreadable(tmp_path):
     assert tb.host_status(proc=tmp_path / "nope", thermal=tmp_path / "nope") == {
         "mem_used_gb": None, "mem_total_gb": None, "temp_c": None, "uptime_s": None}
+
+
+def test_a_thermal_zone_that_breaks_on_read_is_skipped(tmp_path, monkeypatch):
+    """On the Jetson one thermal zone raises TypeError inside read_text; /status crashed on it."""
+    zones = tmp_path / "thermal"
+    for i, value in enumerate(["45500", "BROKEN", "47000"]):
+        (zones / f"thermal_zone{i}").mkdir(parents=True)
+        (zones / f"thermal_zone{i}" / "temp").write_text(value + "\n")
+    real = tb.Path.read_text
+
+    def flaky(self, *a, **k):
+        if self.parent.name == "thermal_zone1":
+            raise TypeError("can't concat NoneType to bytes")
+        return real(self, *a, **k)
+    monkeypatch.setattr(tb.Path, "read_text", flaky)
+    assert tb.host_status(proc=tmp_path / "nope", thermal=zones)["temp_c"] == 47.0
+
+
+def test_status_still_answers_when_the_host_cannot_be_read(nodes_dir):
+    api = FakeApi()
+
+    def broken_host():
+        raise TypeError("boom")
+    bot = tb.CommandBot(tb.load_bot_config(nodes_dir), api, fetch=fetcher(), host_status=broken_host,
+                        clock=lambda: 10_000.0)
+    bot.handle_update(msg("/status"))
+    text = api.sent("sendMessage")[0][1]["text"]
+    assert "DVR Entrada (canal 1)" in text and "Jetson: RAM —" in text

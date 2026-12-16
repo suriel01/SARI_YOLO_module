@@ -151,12 +151,19 @@ def host_status(proc="/proc", thermal="/sys/class/thermal") -> dict:
         out["mem_used_gb"] = round((total - available) / 1048576, 1)
     except (OSError, KeyError, ValueError, IndexError):
         pass
+    temps = []
     try:
-        temps = [int(p.read_text().strip()) / 1000 for p in Path(thermal).glob("thermal_zone*/temp")]
-        temps = [t for t in temps if -40 < t < 150]
-        out["temp_c"] = round(max(temps), 1) if temps else None
-    except (OSError, ValueError):
-        pass
+        zones = sorted(Path(thermal).glob("thermal_zone*/temp"))
+    except OSError:
+        zones = []
+    for zone in zones:
+        try:  # some Jetson zones fail inside read() with odd errors (seen: TypeError); skip them one by one
+            value = int(zone.read_text().strip()) / 1000
+        except Exception:
+            continue
+        if -40 < value < 150:
+            temps.append(value)
+    out["temp_c"] = round(max(temps), 1) if temps else None
     try:
         out["uptime_s"] = int(float((Path(proc) / "uptime").read_text().split()[0]))
     except (OSError, ValueError, IndexError):
@@ -274,7 +281,11 @@ class CommandBot:
                 age = h.get("frame_age_s")
                 when = f"hace {int(age)} s" if age is not None else "desde el arranque"
                 lines.append(f"🔴 {node.name} · sin imagen {when}")
-        host = self.host_status()
+        try:
+            host = self.host_status() or {}
+        except Exception as exc:
+            logger.warning("Jetson status unreadable: %s", type(exc).__name__)
+            host = {}
         mem = ("—" if host.get("mem_used_gb") is None or host.get("mem_total_gb") is None
                else f"{host['mem_used_gb']}/{host['mem_total_gb']} GB")
         lines.append(f"Jetson: RAM {mem} · {_value(host.get('temp_c'), ' °C')} · encendida {_duration(host.get('uptime_s'))}")
