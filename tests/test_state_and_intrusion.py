@@ -54,3 +54,16 @@ def test_alerting_flag_for_annotation():
     t = IntrusionTimer(trigger_s=5.0)
     t.update(True, 0.0)
     assert not t.is_alerting(4.0) and t.is_alerting(5.0)
+
+
+def test_motion_epoch_counts_movements_not_repeated_commands():
+    s = NodeState()
+    assert s.tracking_enabled is False  # S1: auto-tracking is off at boot
+    start = s.motion_epoch
+    s.set_ptz(10, 0)
+    s.set_ptz(20, 5)          # same movement, new speed
+    assert s.motion_epoch == start + 1
+    s.set_ptz(0, 0)           # stop
+    assert s.motion_epoch == start + 1
+    s.set_ptz(0, 0, zoom=30)  # zoom alone also changes the picture
+    assert s.motion_epoch == start + 2

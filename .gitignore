@@ -11,3 +11,6 @@ logs2.txt
 !.env.example
 alert_queue/
 .pytest_cache/
+# Per-node env files and data (camera-sources S4); only the template is committed.
+deploy/nodes/*
+!deploy/nodes/node.env.example

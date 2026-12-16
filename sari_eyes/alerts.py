@@ -65,3 +65,21 @@ def build_tamper_payload(*, node_id: str, camera_id: str, reason: str, snapshot_
         event_type="tamper",
         message=f"Camera tamper detected on {camera_id}: {reason}",
     )
+
+
+def build_rule_payload(*, node_id: str, camera_id: str, event, snapshot_b64: Optional[str]) -> dict:
+    """A zone rule (entry, line crossing, loitering) reported as an intrusion with its zone context.
+
+    ``event`` is a ``rules.RuleEvent``. The brain decides whether it sounds the siren.
+    """
+    dwell = round(float(event.dwell_s), 1) if event.dwell_s is not None else None
+    payload = build_alert_payload(
+        node_id=node_id, camera_id=camera_id, reason=event.rule, duration=dwell or 0.0,
+        confidence=event.confidence, snapshot_b64=snapshot_b64,
+        message=f"{event.rule} in zone {event.zone_id} (track {event.track_id})"
+                + (f", {event.direction}" if event.direction else "")
+                + (f", {dwell}s" if dwell is not None else ""),
+    )
+    payload.update(rule=event.rule, zone_id=event.zone_id, track_id=event.track_id, dwell_s=dwell,
+                   direction=event.direction)
+    return payload

@@ -21,6 +21,9 @@ except ImportError:
 
 PERSON_CLASS = 0
 MODEL_NAME = "yolo26n"
+# Boxes down to this score feed the tracker (ByteTrack's second association step); only boxes at or
+# above the live confidence threshold are reported to the rest of the node.
+TRACK_MIN_CONFIDENCE = 0.1
 
 
 def cuda_available() -> bool:
@@ -73,6 +76,7 @@ def load_model(cache_dir="model_cache"):
 class Detection:
     confidence: float
     bbox: Tuple[int, int, int, int]
+    track_id: Optional[int] = None  # stable across frames while the tracker keeps the person
 
     @property
     def center(self) -> Tuple[int, int]:
@@ -80,13 +84,30 @@ class Detection:
         return (x1 + x2) // 2, (y1 + y2) // 2
 
 
+def _track_id(box) -> Optional[int]:
+    ids = getattr(box, "id", None)
+    if ids is None:
+        return None
+    try:
+        return int(ids[0])
+    except (TypeError, ValueError, IndexError):
+        return None
+
+
 class PersonDetector:
-    def __init__(self, model, device: Optional[str] = None) -> None:
+    """Person detection, optionally with a multi-object tracker (``tracker`` = Ultralytics tracker yaml)."""
+
+    def __init__(self, model, device: Optional[str] = None, tracker: Optional[str] = None) -> None:
         self.model = model
         self.device = device or ("cuda:0" if cuda_available() else "cpu")
+        self.tracker = tracker
 
     def detect(self, frame, threshold: float) -> List[Detection]:
-        results = self.model(frame, device=self.device, classes=[PERSON_CLASS], verbose=False)
+        if self.tracker:
+            results = self.model.track(frame, persist=True, tracker=self.tracker, device=self.device,
+                                       classes=[PERSON_CLASS], conf=TRACK_MIN_CONFIDENCE, verbose=False)
+        else:
+            results = self.model(frame, device=self.device, classes=[PERSON_CLASS], verbose=False)
         boxes = results[0].boxes
         if boxes is None:
             return []
@@ -95,12 +116,23 @@ class PersonDetector:
             confidence = float(box.conf[0])
             if confidence >= threshold:
                 x1, y1, x2, y2 = (int(v) for v in box.xyxy[0].tolist())
-                detections.append(Detection(confidence, (x1, y1, x2, y2)))
+                detections.append(Detection(confidence, (x1, y1, x2, y2), _track_id(box)))
         return detections
 
+    def reset(self) -> None:
+        """Forget every track (after a camera move or a stream reconnect the old positions are wrong)."""
+        predictor = getattr(self.model, "predictor", None)
+        for tracker in getattr(predictor, "trackers", None) or []:
+            tracker.reset()
 
-def pick_target(detections: Sequence[Detection], cx: float, cy: float) -> Optional[Detection]:
-    """The detection closest to the image centre (the one the PTZ keeps following)."""
+
+def pick_target(detections: Sequence[Detection], cx: float, cy: float,
+                locked_id: Optional[int] = None) -> Optional[Detection]:
+    """The detection the PTZ keeps following: the locked track if still visible, else the one nearest the centre."""
     if not detections:
         return None
+    if locked_id is not None:
+        for d in detections:
+            if d.track_id == locked_id:
+                return d
     return min(detections, key=lambda d: (d.center[0] - cx) ** 2 + (d.center[1] - cy) ** 2)

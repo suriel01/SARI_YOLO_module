@@ -157,3 +157,14 @@ def test_rest_alert_never_follows_redirects_with_the_node_key(settings):
     with mock.patch("sari_eyes.transport.rest.requests.post", return_value=mock.Mock(status_code=307)) as post:
         assert rest.post_alert(settings, {"x": 1}) is False
     assert post.call_args.kwargs["allow_redirects"] is False
+
+
+def test_rule_alert_is_an_intrusion_with_zone_context():
+    from sari_eyes.rules import RuleEvent
+    payload = alerts.build_rule_payload(
+        node_id="Jetson-PTZ_1", camera_id="PTZ_1", snapshot_b64="abc",
+        event=RuleEvent("loitering", "yard", 4, 0.87, dwell_s=12.04))
+    assert payload["event_type"] == "intrusion" and payload["reason"] == "loitering"
+    assert (payload["rule"], payload["zone_id"], payload["track_id"], payload["dwell_s"]) == ("loitering", "yard", 4, 12.0)
+    assert payload["direction"] is None and payload["confidence"] == 0.87 and payload["snapshot"] == "abc"
+    assert "auto_siren" not in payload

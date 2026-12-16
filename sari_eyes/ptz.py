@@ -62,7 +62,7 @@ class HikvisionPTZ:
             if not force and (pan, tilt, zoom) == self._last and now - self._last_sent < MIN_INTERVAL_S:
                 return True
             self._last, self._last_sent = (pan, tilt, zoom), now
-        self.state.set_ptz(pan, tilt)
+        self.state.set_ptz(pan, tilt, zoom)
         body = build_ptz_xml(pan, tilt, zoom)
 
         def send() -> None:

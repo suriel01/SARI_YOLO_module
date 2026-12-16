@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import logging
+import math
 import os
 import threading
 import time
@@ -38,6 +39,24 @@ def waiting_frame(message: str = "CONNECTING TO CAMERA...") -> bytes:
     return buf.tobytes() if ok else b""
 
 
+def restore_aspect(frame: np.ndarray, aspect: Optional[float]) -> np.ndarray:
+    """Resize the frame to ``aspect`` (W/H) keeping about the same number of pixels.
+
+    DVRs often send anamorphic streams (960x1080 for a 16:9 scene). People then look half as wide and
+    the detector's confidence drops, so the node restores the real proportions before anything else.
+    Keeping the pixel count (960x1080 -> 1358x764) leaves the per-frame cost unchanged; stretching to
+    1920x1080 would double it without adding detail the camera never sent.
+    """
+    if aspect is None:
+        return frame
+    height, width = frame.shape[:2]
+    if abs(round(height * aspect) - width) <= 1:
+        return frame
+    new_width = max(1, round(math.sqrt(width * height * aspect)))
+    new_height = max(1, round(new_width / aspect))
+    return cv2.resize(frame, (new_width, new_height), interpolation=cv2.INTER_AREA)
+
+
 class ThreadedVideoCapture:
     """Keeps only the newest frame so inference never processes a stale backlog."""
 
@@ -62,6 +81,7 @@ class ThreadedVideoCapture:
         self.running = False
         self.thread: Optional[threading.Thread] = None
         self.cap = None
+        self.reopens = 0
         self._reopen()
 
     def _reopen(self) -> None:
@@ -72,6 +92,7 @@ class ThreadedVideoCapture:
                 logger.debug("release of the previous capture failed", exc_info=True)
         logger.info("Opening RTSP stream %s", redact_url(self.rtsp_url))
         self.cap = self._open(self.rtsp_url)
+        self.reopens += 1  # a new session: frames no longer continue the previous ones
 
     def _step(self) -> None:
         """One iteration of the reader loop (separated for tests)."""
