@@ -4,7 +4,7 @@ import json
 import pytest
 
 from conftest import ROOT, project_code
-from sari_eyes.commands import (CONFIDENCE_MAX, CONFIDENCE_MIN, CommandError, PtzCommand, decode,
+from sari_eyes.commands import (CONFIDENCE_MAX, CONFIDENCE_MIN, CONFIG_MAX_PAYLOAD_BYTES, CommandError, PtzCommand, decode,
                                 parse_config, parse_ptz, parse_tracking)
 
 
@@ -137,3 +137,30 @@ def test_brain_confidence_threshold_key_is_accepted_with_same_band():
     assert parse_config({"node_id": "Jetson-PTZ_1", "confidence_threshold": 0.7, "stream_url": "x"}) == {"yolo_confidence": 0.7}
     with pytest.raises(CommandError):
         parse_config({"confidence_threshold": 0.95})
+
+
+# --- S3 zones in config ---
+def test_config_carries_validated_zones_and_version():
+    changes = parse_config({"zones": [{"id": "door", "kind": "polygon", "points": [[0, 0], [1, 0], [1, 1]]}],
+                            "config_version": 7})
+    assert changes["zones"][0].zone_id == "door" and changes["config_version"] == 7
+
+
+@pytest.mark.parametrize("version", [-1, 1.5, "7", True])
+def test_config_version_must_be_a_non_negative_integer(version):
+    with pytest.raises(CommandError):
+        parse_config({"config_version": version})
+
+
+def test_one_bad_zone_rejects_the_whole_config():
+    with pytest.raises(CommandError):
+        parse_config({"yolo_confidence": 0.5, "zones": [{"id": "a", "kind": "polygon", "points": []}]})
+
+
+def test_config_topic_allows_larger_payloads_than_commands():
+    raw = json.dumps({"x": "a" * 20000}).encode()
+    with pytest.raises(CommandError):
+        decode(raw)
+    assert decode(raw, max_bytes=CONFIG_MAX_PAYLOAD_BYTES)["x"]
+    with pytest.raises(CommandError):
+        decode(json.dumps({"x": "a" * (CONFIG_MAX_PAYLOAD_BYTES + 1)}).encode(), max_bytes=CONFIG_MAX_PAYLOAD_BYTES)

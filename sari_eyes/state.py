@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import threading
-from typing import Tuple
+from typing import Optional, Tuple
 
 
 class NodeState:
@@ -14,6 +14,8 @@ class NodeState:
         self._tilt = 0
         self._zoom = 0
         self._motion_epoch = 0  # +1 each time the camera starts moving (pan, tilt or zoom)
+        self._zones: tuple = ()
+        self._config_version: Optional[int] = None
 
     @property
     def tracking_enabled(self) -> bool:
@@ -48,6 +50,17 @@ class NodeState:
     def ptz(self) -> Tuple[int, int]:
         with self._lock:
             return self._pan, self._tilt
+
+    def set_zones(self, zones: tuple, version: Optional[int] = None) -> None:
+        """Replace the whole zone set at once, so readers never see half of an update."""
+        with self._lock:
+            self._zones = tuple(zones)
+            if version is not None:
+                self._config_version = version
+
+    def zone_config(self) -> Tuple[tuple, Optional[int]]:
+        with self._lock:
+            return self._zones, self._config_version
 
     def snapshot(self) -> dict:
         with self._lock:

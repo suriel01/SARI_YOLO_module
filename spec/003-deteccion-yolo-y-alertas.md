@@ -116,3 +116,27 @@ Todas las rutas exigen el token `EYES_STREAM_TOKEN` (mín. 16 caracteres) en la 
   ```
 - **Acción**: Permite ajustar en caliente el umbral de confianza YOLO (`confidence_threshold` o `yolo_confidence`) o pausar tracking sin reiniciar el contenedor.
 - **Validación**: el umbral debe estar en `0.25–0.9`; los flags de tracking deben ser booleanos reales. Un campo inválido rechaza el mensaje completo. Solo `ptz_tracking` controla el seguimiento; el alias antiguo `active` se ignora en ambos sentidos (se registra una advertencia). Activar el seguimiento por `config` sigue las mismas reglas que el tópico `tracking`.
+
+#### 5.3.1 Zonas y líneas por cámara
+- `config` puede traer `zones` (lista, máx. 16) y `config_version` (entero ≥ 0). El tamaño máximo de un mensaje `config` es 32 KB; los demás tópicos siguen en 4 KB.
+- Coordenadas normalizadas `0..1` sobre la imagen (x a la derecha, y hacia abajo). Una persona se ubica en el centro inferior de su caja (donde pisa).
+  ```json
+  {
+    "config_version": 7,
+    "zones": [
+      {"id": "puerta", "kind": "polygon", "points": [[0.2,0.2],[0.8,0.2],[0.8,0.8],[0.2,0.8]], "dwell_s": 10},
+      {"id": "barda", "kind": "line", "points": [[0,0.5],[1,0.5]], "direction": "a_to_b", "enabled": true}
+    ]
+  }
+  ```
+- Reglas de validación:
+  - `id` en minúsculas `[a-z0-9_-]`, de 1 a 32 caracteres y único.
+  - `kind` es `polygon` (de 3 a 32 puntos) o `line` (exactamente 2 puntos).
+  - `dwell_s` va de 1 a 3600 s y solo aplica a polígonos.
+  - `direction` es `any`, `a_to_b` o `b_to_a`, y solo aplica a líneas.
+  - `enabled` es booleano.
+  - Una zona inválida rechaza el mensaje completo y la configuración anterior queda intacta.
+  - Las claves desconocidas dentro de una zona se ignoran.
+- `zones` reemplaza el conjunto completo de una sola vez; `[]` las borra todas.
+- Un `config` retenido sí aplica las zonas, porque no mueven la cámara.
+- En esta versión las zonas solo se reciben y se guardan; las reglas de entrada, cruce y merodeo llegan en una entrega posterior.

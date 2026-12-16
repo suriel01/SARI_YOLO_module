@@ -12,6 +12,7 @@ from dataclasses import dataclass
 from typing import Optional
 
 MAX_PAYLOAD_BYTES = 4096
+CONFIG_MAX_PAYLOAD_BYTES = 32768  # config carries the camera's zones
 PTZ_ACTIONS = {"up", "down", "left", "right", "stop", "center", "zoom_in", "zoom_out"}
 DELTA_ACTIONS = {None, "move", "drag"}   # proportional / click-and-drag commands from the UI
 PTZ_SPEED_LIMIT = 100                    # camera speed range; larger drag deltas are clamped
@@ -32,9 +33,9 @@ class PtzCommand:
     zoom: int = 0
 
 
-def decode(raw: bytes) -> dict:
-    if len(raw) > MAX_PAYLOAD_BYTES:
-        raise CommandError(f"payload larger than {MAX_PAYLOAD_BYTES} bytes")
+def decode(raw: bytes, max_bytes: int = MAX_PAYLOAD_BYTES) -> dict:
+    if len(raw) > max_bytes:
+        raise CommandError(f"payload larger than {max_bytes} bytes")
     try:
         data = json.loads(raw.decode("utf-8"))
     except (UnicodeDecodeError, ValueError, RecursionError):
@@ -91,7 +92,7 @@ def parse_ptz(payload: dict) -> PtzCommand:
 
 
 def parse_config(payload: dict) -> dict:
-    """Returns the validated changes: {"yolo_confidence": float, "tracking": bool} (subset)."""
+    """Returns the validated changes (subset of yolo_confidence, tracking, zones, config_version)."""
     changes = {}
     for key in ("yolo_confidence", "confidence_threshold"):  # the brain publishes confidence_threshold
         if key in payload:
@@ -102,4 +103,12 @@ def parse_config(payload: dict) -> dict:
     # Only the explicit key toggles tracking; the legacy "active" alias could re-enable camera moves.
     if "ptz_tracking" in payload:
         changes["tracking"] = _bool(payload, "ptz_tracking")
+    if "config_version" in payload:
+        version = payload["config_version"]
+        if isinstance(version, bool) or not isinstance(version, int) or version < 0:
+            raise CommandError("config_version must be a non-negative integer")
+        changes["config_version"] = version
+    if "zones" in payload:
+        from .zones import parse_zones  # zones imports CommandError from here
+        changes["zones"] = parse_zones(payload["zones"])
     return changes

@@ -29,7 +29,7 @@ Branch: `feat/vision-tracking-zones` (off `chore/eyes-hardening`, PR #1). Delive
 |----|-------|-------|--------|--------|
 | U1 | S1 | inline | done; verifier PASS after one correction | `b41b643` + fix `71056fb` |
 | U2 | S2 | inline | done (14 tests RED→GREEN, 250 pass; Jetson TensorRT check OK) | see git log |
-| U3 | S3 | inline | pending | |
+| U3 | S3 | inline | done (RED→GREEN, 287 pass) | see git log |
 | U4 | S4 | inline | blocked (owner decisions) | |
 | U8 | S5 | inline | blocked (owner decision) | |
 

@@ -43,7 +43,8 @@ def handle_command(topic: str, raw: bytes, topics: mqtt_transport.Topics, state:
     when the node allows it (PTZ_AUTO_TRACKING_ALLOWED). Disabling is always accepted.
     """
     try:
-        payload = commands.decode(raw)
+        payload = commands.decode(
+            raw, max_bytes=commands.CONFIG_MAX_PAYLOAD_BYTES if topic == topics.config else commands.MAX_PAYLOAD_BYTES)
         if topic == topics.ptz:
             cmd = commands.parse_ptz(payload)
             logger.info("Manual PTZ command: %s", cmd)
@@ -74,6 +75,9 @@ def handle_command(topic: str, raw: bytes, topics: mqtt_transport.Topics, state:
             if not changes:
                 return False  # the only request was refused
 
+    if "zones" in changes:
+        state.set_zones(changes["zones"], changes.get("config_version"))
+        logger.info("Zone config applied: %d zone(s), version %s", len(changes["zones"]), changes.get("config_version"))
     if "yolo_confidence" in changes:
         state.set_confidence(changes["yolo_confidence"])
         logger.info("Confidence threshold set to %.2f", changes["yolo_confidence"])

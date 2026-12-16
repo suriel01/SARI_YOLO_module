@@ -244,3 +244,36 @@ def test_stream_reopen_resets_the_tracker(monkeypatch, tmp_path):
     assert det.resets == 0
     node.sync_tracker(det, reopens=2)
     assert det.resets == 1
+
+
+# --- S3 zone intake -------------------------------------------------------------------------------
+ZONE = {"id": "door", "kind": "polygon", "points": [[0, 0], [1, 0], [1, 1]]}
+
+
+def test_config_zones_are_applied_with_their_version(ctx):
+    assert handle(ctx, T.config, {"zones": [ZONE], "config_version": 3}) is True
+    zones, version = ctx.state.zone_config()
+    assert [z.zone_id for z in zones] == ["door"] and version == 3
+
+
+def test_retained_config_still_delivers_zones(ctx):
+    # zones never move the camera, so the brain's retained config applies after a restart
+    assert handle_with(ctx, T.config, {"zones": [ZONE], "config_version": 4}, retained=True) is True
+    assert ctx.state.zone_config()[1] == 4
+
+
+def test_bad_zone_leaves_previous_config_untouched(ctx):
+    handle(ctx, T.config, {"zones": [ZONE], "config_version": 1})
+    assert handle(ctx, T.config, {"yolo_confidence": 0.5, "config_version": 2,
+                                  "zones": [ZONE, {"id": "x", "kind": "line", "points": [[0, 0]]}]}) is False
+    zones, version = ctx.state.zone_config()
+    assert [z.zone_id for z in zones] == ["door"] and version == 1 and ctx.state.confidence_threshold == 0.7
+
+
+def test_large_zone_config_is_accepted_on_the_config_topic(ctx):
+    zones = [{"id": f"z{i}", "kind": "polygon", "points": [[0.1, 0.1], [0.9, 0.1], [0.5, 0.9]] * 10}
+             for i in range(16)]
+    raw = json.dumps({"zones": zones}).encode()
+    assert len(raw) > 4096
+    assert app.handle_command(T.config, raw, T, ctx.state, ctx.ptz, ctx.manual) is True
+    assert len(ctx.state.zone_config()[0]) == 16
