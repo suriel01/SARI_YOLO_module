@@ -36,3 +36,4 @@ Branch: `feat/camera-sources` (Eyes). Test runner: `.venv/bin/pytest -q`.
     - camera_ok now means a frame was published.
     - /health reports detector_ok.
   - Refuted or not defects: F1/R4 (spec meaning of camera_ok), F4 (the bot needs the node files), F5 (no realistic frame breaks restore_aspect).
+- L4 2026-12-16 owner: "Sí, ya contesta". /status and /capture are confirmed working in Telegram after `02ffc28`.
