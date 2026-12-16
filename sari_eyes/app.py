@@ -40,12 +40,15 @@ ZONE_SETTLE_S = 2.0
 
 def handle_command(topic: str, raw: bytes, topics: mqtt_transport.Topics, state: NodeState,
                    ptz: HikvisionPTZ, manual: ManualPtz, *, retained: bool = False,
-                   auto_tracking_allowed: bool = False) -> bool:
+                   auto_tracking_allowed: bool = False, ptz_enabled: bool = True) -> bool:
     """Validate and apply one MQTT command. Returns True when something was applied.
 
     Auto-tracking moves the camera, so it is only enabled by a live (non-retained) command and only
     when the node allows it (PTZ_AUTO_TRACKING_ALLOWED). Disabling is always accepted.
     """
+    if not ptz_enabled and topic == topics.ptz:
+        logger.warning("PTZ command on %s ignored: this camera has no PTZ (CAMERA_PTZ=false)", topic)
+        return False
     try:
         payload = commands.decode(
             raw, max_bytes=commands.CONFIG_MAX_PAYLOAD_BYTES if topic == topics.config else commands.MAX_PAYLOAD_BYTES)
@@ -70,11 +73,13 @@ def handle_command(topic: str, raw: bytes, topics: mqtt_transport.Topics, state:
     if topic == topics.config and "active" in payload:
         logger.warning("Config key 'active' on %s ignored: only ptz_tracking controls auto-tracking", topic)
     if changes.get("tracking") is True:
-        if not auto_tracking_allowed:
+        if not ptz_enabled:
+            logger.warning("Auto-tracking enable on %s ignored: this camera has no PTZ (CAMERA_PTZ=false)", topic)
+        elif not auto_tracking_allowed:
             logger.warning("Auto-tracking enable on %s ignored: PTZ_AUTO_TRACKING_ALLOWED is false", topic)
         elif retained:
             logger.warning("Auto-tracking enable on %s ignored: retained messages never move the camera", topic)
-        if not auto_tracking_allowed or retained:
+        if not ptz_enabled or not auto_tracking_allowed or retained:
             changes.pop("tracking")
             if not changes:
                 return False  # the only request was refused
@@ -116,6 +121,16 @@ def build_dispatcher(settings: Settings) -> AlertDispatcher:
     )
 
 
+class NoPtz:
+    """A fixed camera (CAMERA_PTZ=false): nothing ever moves."""
+
+    def move(self, *args, **kwargs) -> bool:
+        return False
+
+    def stop(self) -> bool:
+        return False
+
+
 class EyesNode:
     def __init__(self, settings: Settings) -> None:
         self.settings = settings
@@ -129,7 +144,9 @@ class EyesNode:
         self._warned_no_tracker = False
         self._last_motion = float("-inf")
         self._settle_epoch = self.state.motion_epoch
-        self.ptz = HikvisionPTZ(settings.camera_ip, settings.camera_user, settings.camera_password, state=self.state)
+        self.ptz = (HikvisionPTZ(settings.camera_ip, settings.camera_user, settings.camera_password,
+                                 channel=settings.camera_channel, state=self.state)
+                    if settings.camera_ptz else NoPtz())
         self.manual = ManualPtz(self.ptz)
         self.topics = mqtt_transport.Topics(settings.node_id)
         self._moving = False
@@ -287,7 +304,8 @@ class EyesNode:
             self.settings,
             lambda topic, raw, retained=False: handle_command(
                 topic, raw, self.topics, self.state, self.ptz, self.manual, retained=retained,
-                auto_tracking_allowed=self.settings.ptz_auto_tracking_allowed),
+                auto_tracking_allowed=self.settings.ptz_auto_tracking_allowed,
+                ptz_enabled=self.settings.camera_ptz),
         ).start()
         start_stream_safely(self.settings, self.frames)
         self.dispatcher.start()

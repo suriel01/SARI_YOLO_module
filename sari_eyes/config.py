@@ -7,6 +7,8 @@ from __future__ import annotations
 
 import os
 import re
+import string
+from urllib.parse import quote
 from dataclasses import dataclass, field
 from typing import Mapping, Optional
 
@@ -98,7 +100,8 @@ def _reject_legacy_names(env: Mapping[str, str]) -> None:
             raise ConfigError(f"{legacy} is no longer read; rename it to {canonical}")
 
 
-_CREDENTIALS_IN_URL = re.compile(r"(?P<scheme>[a-z][a-z0-9+.-]*://)[^/@\s]+@", re.IGNORECASE)
+# Greedy up to the last "@" before the first "/": a password may itself contain "@".
+_CREDENTIALS_IN_URL = re.compile(r"(?P<scheme>[a-z][a-z0-9+.-]*://)[^/\s]*@", re.IGNORECASE)
 
 
 def redact_url(url: str) -> str:
@@ -106,12 +109,50 @@ def redact_url(url: str) -> str:
     return _CREDENTIALS_IN_URL.sub(r"\g<scheme>***@", url)
 
 
+CAMERA_PROFILES = ("hikvision", "dahua")
+CAMERA_STREAMS = ("main", "sub")
+MAX_CAMERA_CHANNEL = 999
+
+
+def camera_path(profile: str, channel: int, stream: str, template: Optional[str] = None) -> str:
+    """RTSP path of one camera or DVR channel. Hikvision: channel 3 main is /Streaming/Channels/301."""
+    if template is not None:
+        return template.format(channel=channel, stream=stream)
+    if profile == "dahua":
+        return f"/cam/realmonitor?channel={channel}&subtype={0 if stream == 'main' else 1}"
+    return f"/Streaming/Channels/{channel}{'01' if stream == 'main' else '02'}"
+
+
+def _camera_path_template(env: Mapping[str, str]) -> Optional[str]:
+    template = optional(env, "CAMERA_RTSP_PATH")
+    if template is None:
+        return None
+    try:
+        names = {field for _, field, _, _ in string.Formatter().parse(template) if field is not None}
+    except ValueError:
+        names = {"?"}
+    if not template.startswith("/") or not names <= {"channel", "stream"}:
+        raise ConfigError("CAMERA_RTSP_PATH must start with / and may only use {channel} and {stream}")
+    return template
+
+
+def _choice(env: Mapping[str, str], name: str, choices: tuple) -> str:
+    value = optional(env, name, choices[0]).lower()
+    if value not in choices:
+        raise ConfigError(f"{name} must be one of {', '.join(choices)}")
+    return value
+
+
+def _ranged_int(env: Mapping[str, str], name: str, default: int, low: int, high: int) -> int:
+    value = as_int(env, name, default)
+    if not low <= value <= high:
+        raise ConfigError(f"{name} must be between {low} and {high}")
+    return value
+
+
 @dataclass(frozen=True)
 class Settings:
     node_id: str
-    camera_ip: str
-    camera_user: str
-    camera_password: str = field(repr=False)
     mqtt_host: str
     mqtt_port: int
     mqtt_user: str
@@ -129,10 +170,23 @@ class Settings:
     # The camera never moves on its own unless the owner opts in (it blurred the image before).
     ptz_auto_tracking_allowed: bool = False
     tracker: Optional[str] = "bytetrack.yaml"  # Ultralytics tracker config; None disables tracking ids
+    # Camera source (camera-sources S1/S3): any RTSP camera or DVR channel.
+    camera_ip: Optional[str] = None
+    camera_user: Optional[str] = None
+    camera_password: Optional[str] = field(default=None, repr=False)
+    camera_port: int = 554
+    camera_channel: int = 1
+    camera_path: str = "/Streaming/Channels/101"
+    camera_rtsp_url: Optional[str] = field(default=None, repr=False)  # may carry credentials
+    camera_ptz: bool = True
 
     @property
     def rtsp_url(self) -> str:
-        return f"rtsp://{self.camera_user}:{self.camera_password}@{self.camera_ip}:554/Streaming/Channels/101"
+        if self.camera_rtsp_url is not None:
+            return self.camera_rtsp_url
+        # Percent-encode the credentials: a DVR password with "@" or ":" would otherwise break the URL.
+        userinfo = f"{quote(self.camera_user or '', safe='')}:{quote(self.camera_password or '', safe='')}"
+        return f"rtsp://{userinfo}@{self.camera_ip}:{self.camera_port}{self.camera_path}"
 
 
 def load_settings(env: Optional[Mapping[str, str]] = None) -> Settings:
@@ -153,11 +207,26 @@ def load_settings(env: Optional[Mapping[str, str]] = None) -> Settings:
     if len(stream_token) < MIN_STREAM_TOKEN_LENGTH:
         raise ConfigError(f"EYES_STREAM_TOKEN must be at least {MIN_STREAM_TOKEN_LENGTH} characters")
 
+    full_url = optional(env, "CAMERA_RTSP_URL")
+    if full_url is not None and not full_url.lower().startswith(("rtsp://", "rtsps://")):
+        raise ConfigError("CAMERA_RTSP_URL must be an rtsp:// or rtsps:// URL")
+    camera_ptz = as_bool(env, "CAMERA_PTZ", True)
+    # A built URL needs the address and credentials; so does PTZ (Hikvision ISAPI on the same device).
+    read = require if full_url is None or camera_ptz else optional
+    stream = _choice(env, "CAMERA_STREAM", CAMERA_STREAMS)
+    channel = _ranged_int(env, "CAMERA_CHANNEL", 1, 1, MAX_CAMERA_CHANNEL)
+
     return Settings(
         node_id=node_id,
-        camera_ip=require(env, "CAMERA_IP"),
-        camera_user=require(env, "CAMERA_USER"),
-        camera_password=require(env, "CAMERA_PASS"),
+        camera_ip=read(env, "CAMERA_IP"),
+        camera_user=read(env, "CAMERA_USER"),
+        camera_password=read(env, "CAMERA_PASS"),
+        camera_port=_ranged_int(env, "CAMERA_PORT", 554, 1, 65535),
+        camera_channel=channel,
+        camera_path=camera_path(_choice(env, "CAMERA_PROFILE", CAMERA_PROFILES), channel, stream,
+                                _camera_path_template(env)),
+        camera_rtsp_url=full_url,
+        camera_ptz=camera_ptz,
         mqtt_host=require(env, "MQTT_BROKER_HOST"),
         mqtt_port=as_int(env, "MQTT_BROKER_PORT", 8883 if tls_ca else 1883),
         mqtt_user=mqtt_user,
