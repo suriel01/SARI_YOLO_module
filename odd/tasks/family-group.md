@@ -15,7 +15,7 @@ Branch: `feat/camera-sources` (Eyes). Test runner: `.venv/bin/pytest -q`. Delive
 | T1 | S1-S3 | inline | done (RED 16 failed → GREEN 496) | see commit |
 | T2 | S4-S5 | inline | done (RED 17+17 failed → GREEN 530) | see commit |
 | T2b | S1, S4-S5 | inline | done: review fixes (RED 13 failed + 5 errors → GREEN 539) | see commit |
-| T3 | S1-S5 | inline (Jetson deploy + owner creates the group) | done for S1-S3 (owner confirmed replies in the group); S4-S5 waits for the owner's `claude setup-token` | see L5-L7 |
+| T3 | S1-S5 | inline (Jetson deploy + owner creates the group) | done: S1-S3 confirmed by the owner; S4-S5 deployed and verified from the container (owner check in Telegram pending) | see L5-L7 |
 
 ## Log
 - L1 2026-12-16 user: "despues, ya que no hay nadie en casa. vamos a crear un grupo familiar donde conteste el bot en el grupo y se puedan solicitar capturas y estatus, añade un comando para solicitar captura de una camara en especifico y un comando /chat para que claude conteste, usa el claude de la jetson para que tambien conteste en el grupo. Como lo cofigurarias?" A design was proposed: privacy mode on, chat allow-list, /cam1-N, a tool-less host responder. User: "Sí, al grupo" (alerts go to the group too).
@@ -25,3 +25,4 @@ Branch: `feat/camera-sources` (Eyes). Test runner: `.venv/bin/pytest -q`. Delive
 - L5 2026-12-16 Blocker recheck RESOLVED (real flock: pid is python's, stop kills it, stale pids spared). Deployed 2d20c31 on the Jetson: util-linux 2.37.2 has `-F`, Python 3.10.12; 4 nodes healthy, bot up with /cam1-4, /chat disabled until the owner saves `claude setup-token` output and the responder starts. Pending: owner creates the group, adds its id to TELEGRAM_CHAT_ID.
 - L6 2026-12-16 owner: "Listo, ya escribí". The bot logged the group as unauthorized chat <family group id>; added it to TELEGRAM_CHAT_ID in DVR-Cam1..4 (mode 600 kept), recreated the nodes and restarted the bot. Gap found: `eyes-bot.sh up` does not recreate the bot when only node files change (it reads them at start), so a restart was needed.
 - L7 2026-12-16 owner: "Sí, contesta" (/status and /cam1 work in the group). Fixed the L6 gap: `eyes-bot.sh up` now uses `--force-recreate` (RED → GREEN 540).
+- L8 2026-12-16 Owner saved the `claude setup-token` output (0600, format checked without printing). Responder started on the Jetson; a test question was answered in 3 s and it refused to sound the siren. Cron: @reboot + */5 `claude-responder.sh start`, existing entries kept. `eyes-bot.sh up` enabled /chat; a call from inside the bot container through the read-only socket mount answered. The owner's screenshot showed the token in the chat: rotate it (new setup-token, revoke the old one) after /chat is confirmed.
