@@ -26,6 +26,7 @@ Branch: `feat/camera-sources` (from `feat/vision-tracking-zones`). Delivery: ask
   - Each camera is a node with a running container on the Jetson that reads frames from its channel.
 - S6 (brain) Each new node needs a brain identity: an MQTT user in `mosquitto/config/passwd` and a key in `SARI_NODE_KEYS`. The owner provisions it with a script that never prints secrets. The brain must be running for alerts to arrive.
 - S7 (added 2026-12-16, L5) "quiero que lo ojos no dependan del cerebro y manden las alertas a telegram, quiero esa flesibilidad en mi sistema". `ALERT_ROUTE=brain|both|telegram` (default `brain`, unchanged behavior). With `telegram` no brain setting is required and no MQTT command listener starts. Telegram alerts carry the snapshot as a photo and are rate-limited per event type (`TELEGRAM_MIN_INTERVAL_S`, default 60).
+- S8 (added 2026-12-16, L7) `CAMERA_ASPECT=W:H` restores the real proportions of anamorphic streams before detection, zones and the stream (height kept, width stretched). Unset or `native` keeps frames as sent; invalid values fail closed.
 
 ## Tasks
 | ID | Specs | Route | Status | Evidence |
@@ -35,6 +36,7 @@ Branch: `feat/camera-sources` (from `feat/vision-tracking-zones`). Delivery: ask
 | T3 | S4 | inline | done (RED 11 → GREEN; compose renders) | `7f8c236` |
 | T4 | S6 | inline (brain repo) | script done (RED 6 → GREEN); owner run pending | brain `7de46ef` on `feat/eye-node-provisioning` |
 | T6 | S7 | inline | done (RED: collection error → GREEN 27) | see commit |
+| T7 | S8 | inline | done (RED: collection error → GREEN 25) | see commit |
 | T5 | S5 | inline (Jetson deploy) | containers up and streaming; brain identity pending | see L4 |
 
 ## Log
@@ -65,3 +67,10 @@ Branch: `feat/camera-sources` (from `feat/vision-tracking-zones`). Delivery: ask
   - The Telegram test message from DVR-Cam1 was delivered. The photo alert on a real detection is not yet observed.
   - RAM is 5.6/7.6 GB.
   - Remote access: rootless Tailscale; SSH to `sari-jetson` (<tailnet IP>) works through the tailnet, but only the LAN path has been tested.
+- L7 2026-12-16. The owner stood in front of a camera for more than 5 s and was not detected.
+  - Diagnosis over the Tailscale tunnel:
+    - On Ultralytics `bus.jpg`, the TensorRT engine finds people at 0.86, 0.90 and 0.92 (and 0.53).
+    - The same image squashed to half width drops to 0.79 and 0.27, and two people are lost.
+    - The DVR main stream is 960x1080 at 23 fps, which is anamorphic 16:9.
+    - With `CONFIDENCE_THRESHOLD` at 0.70, people were filtered out.
+  - Fix: S8 / T7. Keep the threshold at 0.70 until the corrected confidence is observed.

@@ -153,6 +153,21 @@ def _ranged_int(env: Mapping[str, str], name: str, default: int, low: int, high:
     return value
 
 
+_ASPECT = re.compile(r"^(\d{1,3}):(\d{1,3})$")
+
+
+def _camera_aspect(env: Mapping[str, str]) -> Optional[float]:
+    """CAMERA_ASPECT=W:H (e.g. 16:9) for streams whose pixels are not square; empty or "native" leaves frames as sent."""
+    raw = (optional(env, "CAMERA_ASPECT") or "").strip().replace(" ", "")
+    if raw.lower() in ("", "native"):
+        return None
+    match = _ASPECT.match(raw)
+    width, height = (int(match.group(1)), int(match.group(2))) if match else (0, 0)
+    if not width or not height or not 0.25 <= width / height <= 4:
+        raise ConfigError("CAMERA_ASPECT must be W:H with whole numbers between 1:4 and 4:1 (e.g. 16:9), or native")
+    return width / height
+
+
 def _non_negative(env: Mapping[str, str], name: str, default: float) -> float:
     value = as_float(env, name, default)
     if value < 0:
@@ -189,6 +204,7 @@ class Settings:
     camera_path: str = "/Streaming/Channels/101"
     camera_rtsp_url: Optional[str] = field(default=None, repr=False)  # may carry credentials
     camera_ptz: bool = True
+    camera_aspect: Optional[float] = None  # W/H the frames are stretched to; None keeps them as sent
     alert_route: str = "brain"
     telegram_min_interval_s: float = 60.0  # per event type, direct Telegram alerts only
 
@@ -241,6 +257,7 @@ def load_settings(env: Optional[Mapping[str, str]] = None) -> Settings:
                                 _camera_path_template(env)),
         camera_rtsp_url=full_url,
         camera_ptz=camera_ptz,
+        camera_aspect=_camera_aspect(env),
         alert_route=alert_route,
         telegram_min_interval_s=_non_negative(env, "TELEGRAM_MIN_INTERVAL_S", 60.0),
         mqtt_host=brain(env, "MQTT_BROKER_HOST"),

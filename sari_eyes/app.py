@@ -16,7 +16,7 @@ import numpy as np
 from . import commands
 from .alert_queue import AlertDispatcher, DiskAlertQueue
 from .alerts import build_alert_payload, build_rule_payload, build_tamper_payload, encode_snapshot
-from .capture import ThreadedVideoCapture, waiting_frame
+from .capture import ThreadedVideoCapture, restore_aspect, waiting_frame
 from .config import ConfigError, Settings, load_settings
 from .detector import PersonDetector, load_model, pick_target
 from .intrusion import IntrusionTimer
@@ -343,6 +343,10 @@ class EyesNode:
             logger.exception("Frame processing failed; continuing with the next frame")
             return 0
 
+    def prepare_frame(self, frame):
+        """Every captured frame is shown, analyzed and zoned with the camera's real proportions."""
+        return restore_aspect(frame, self.settings.camera_aspect)
+
     def start_commands(self) -> None:
         """MQTT commands (zones, confidence, PTZ) come from the brain; a Telegram-only node has none."""
         if self.settings.alert_route == "telegram":
@@ -377,7 +381,7 @@ class EyesNode:
                     time.sleep(0.005)
                     continue
                 self.sync_tracker(detector, reopens=capture.reopens)
-                last_count = self.safe_process(frame, detector)
+                last_count = self.safe_process(self.prepare_frame(frame), detector)
                 frames += 1
                 elapsed = time.time() - started
                 if elapsed >= 5.0:

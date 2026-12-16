@@ -38,6 +38,21 @@ def waiting_frame(message: str = "CONNECTING TO CAMERA...") -> bytes:
     return buf.tobytes() if ok else b""
 
 
+def restore_aspect(frame: np.ndarray, aspect: Optional[float]) -> np.ndarray:
+    """Stretch the width so the frame shows ``aspect`` (W/H); the height and every pixel row are kept.
+
+    DVRs often send anamorphic streams (960x1080 for a 16:9 scene). People then look half as wide and
+    the detector's confidence drops, so the node restores the real proportions before anything else.
+    """
+    if aspect is None:
+        return frame
+    height, width = frame.shape[:2]
+    target = max(1, round(height * aspect))
+    if abs(target - width) <= 1:
+        return frame
+    return cv2.resize(frame, (target, height), interpolation=cv2.INTER_LINEAR)
+
+
 class ThreadedVideoCapture:
     """Keeps only the newest frame so inference never processes a stale backlog."""
 
