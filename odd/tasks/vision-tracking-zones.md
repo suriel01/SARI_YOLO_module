@@ -79,3 +79,4 @@ Branch: `feat/vision-tracking-zones` (off `chore/eyes-hardening`, PR #1). Delive
   - a disabled zone keeps its dwell time;
   - loitering restarts after more than 3 s below the threshold;
   - `config_version` is never published and its order is not enforced (brain follow-up).
+- L10 (2026-12-15) Brain U6 is done on `feat/camera-zones`. Rule alerts reach the alarm as zone `<node>/<zone_id>` (perimeter fallback, so the siren decision is unchanged), and the evidence and Telegram show the rule. Brain U5 stores zones and publishes the full retained config with `config_version`.
