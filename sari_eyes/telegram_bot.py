@@ -1,9 +1,12 @@
-"""Telegram command bot for every Eyes node on one Jetson: /status and /capture.
+"""Telegram command bot for every Eyes node on one Jetson: /status, /capture, /camN and /chat.
 
 Run it once per Jetson (``python3 -m sari_eyes.telegram_bot``, see deploy/eyes-bot.sh). It reads the
 node files in EYES_NODES_DIR (read-only): each node's stream port and token, plus the bot token and
 chat ids (TELEGRAM_CHAT_ID, one or a comma-separated list), which every node must share. It only answers
 those chats, replies in the chat that asked, and never runs a physical action.
+
+/chat relays a question and the current /status text to the host Claude responder
+(sari_eyes.claude_responder, SARI_CLAUDE_URL + SARI_CLAUDE_TOKEN_FILE); without them /chat is not offered.
 
 Telegram allows one getUpdates poller per bot token: while this bot runs, the brain's Telegram polling
 (TELEGRAM_POLLING_ENABLED) for the same token must be off, or both get HTTP 409.
@@ -14,13 +17,17 @@ import json
 import logging
 import os
 import re
+import threading
 import time
+from collections import deque
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, List, NamedTuple, Optional, Tuple
 
 import requests
 
+from .claude_responder import MAX_QUESTION, TIMEOUT_S as CLAUDE_TIMEOUT_S
+from .claude_responder import TOKEN_HEADER as CLAUDE_TOKEN_HEADER
 from .config import ConfigError, parse_chat_ids
 from .stream import TOKEN_HEADER
 
@@ -39,6 +46,12 @@ LOG_THROTTLE_S = 600
 MAX_ALBUM = 10  # Telegram's sendMediaGroup limit
 MAX_RETRY_AFTER_S = 30
 HELP = "Comandos: /status (estado), /capture (todas las cámaras) y {cams} (una cámara)."
+HELP_CHAT = ("Comandos: /status (estado), /capture (todas las cámaras), {cams} (una cámara) "
+             "y /chat <pregunta> (pregúntale a Claude).")
+CHAT_COMMAND = ("chat", "Pregúntale a Claude 🤖 (/chat <pregunta>)")
+CHAT_PER_HOUR = 10  # questions per person per hour
+CHAT_MAX_PENDING = 2  # questions waiting behind the one being answered
+MAX_REPLY = 4000  # Telegram's message limit is 4096
 _NODE_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$")
 
 
@@ -211,9 +224,91 @@ def _value(v, unit: str = "") -> str:
     return "—" if v is None else f"{v}{unit}"
 
 
+class ChatWorker:
+    """One background thread for /chat, so a slow answer never blocks polling. Bounded backlog."""
+
+    def __init__(self, max_pending: int = CHAT_MAX_PENDING) -> None:
+        self.capacity = max_pending + 1  # the job being answered plus the ones waiting
+        self._jobs: deque = deque()
+        self._outstanding = 0
+        self._cond = threading.Condition()
+        self._thread: Optional[threading.Thread] = None
+
+    def submit(self, job: Callable[[], None]) -> bool:
+        with self._cond:
+            if self._outstanding >= self.capacity:
+                return False
+            self._outstanding += 1
+            self._jobs.append(job)
+            if self._thread is None:
+                self._thread = threading.Thread(target=self._loop, name="sari-chat", daemon=True)
+                self._thread.start()
+            self._cond.notify()
+        return True
+
+    def join(self, timeout: Optional[float] = None) -> bool:
+        """Wait until every submitted job finished (for tests and shutdown)."""
+        with self._cond:
+            return self._cond.wait_for(lambda: self._outstanding == 0, timeout)
+
+    def _loop(self) -> None:
+        while True:
+            with self._cond:
+                self._cond.wait_for(lambda: bool(self._jobs))
+                job = self._jobs.popleft()
+            try:
+                job()
+            except Exception:  # noqa: BLE001 - one failed answer must not stop the worker
+                logger.exception("A /chat answer failed")
+            finally:
+                with self._cond:
+                    self._outstanding -= 1
+                    self._cond.notify_all()
+
+
+class ClaudeClient:
+    """Posts a /chat question to the host Claude responder; None when there is no answer."""
+
+    def __init__(self, url: str, token_file) -> None:
+        self.url = url
+        self.token_file = Path(token_file)
+
+    @classmethod
+    def from_env(cls, env) -> Optional["ClaudeClient"]:
+        url, token_file = env.get("SARI_CLAUDE_URL"), env.get("SARI_CLAUDE_TOKEN_FILE")
+        if not url or not token_file:
+            return None
+        if not re.fullmatch(r"http://(127\.0\.0\.1|localhost|\[::1\]):[0-9]{1,5}/ask", url):
+            logger.error("/chat disabled: SARI_CLAUDE_URL must be http://127.0.0.1:<port>/ask")
+            return None
+        if not Path(token_file).is_file():
+            logger.warning("/chat disabled: the Claude responder token file is missing")
+            return None
+        return cls(url, token_file)
+
+    def __call__(self, question: str, context: str, asker: str) -> Optional[str]:
+        try:
+            token = self.token_file.read_text(encoding="utf-8").strip()
+            r = requests.post(self.url, json={"question": question, "context": context, "asker": asker},
+                              headers={CLAUDE_TOKEN_HEADER: token}, timeout=CLAUDE_TIMEOUT_S + 15)
+        except (OSError, requests.RequestException) as exc:
+            logger.warning("Claude responder unreachable: %s", type(exc).__name__)
+            return None
+        if r.status_code != 200:
+            logger.warning("Claude responder answered HTTP %s", r.status_code)
+            return None
+        try:
+            answer = r.json().get("answer")
+        except (ValueError, AttributeError):
+            return None
+        return answer if isinstance(answer, str) and answer.strip() else None
+
+
 class CommandBot:
     def __init__(self, config: BotConfig, api, *, fetch: Optional[Callable] = None,
-                 host_status: Callable[[], dict] = host_status, clock: Callable[[], float] = time.time) -> None:
+                 host_status: Callable[[], dict] = host_status, clock: Callable[[], float] = time.time,
+                 ask: Optional[Callable[[str, str, str], Optional[str]]] = None,
+                 run_async: Optional[Callable[[Callable[[], None]], bool]] = None) -> None:
         self.config = config
         self.api = api
         self.fetch = fetch or http_fetch(config.host)
@@ -225,6 +320,9 @@ class CommandBot:
         self._poll_warned_at = float("-inf")
         self._menu_ok = False
         self._menu_tried_at = float("-inf")
+        self.ask = ask
+        self.run_async = run_async or (ChatWorker().submit if ask else None)
+        self._chat_times: dict = {}
 
     # identity and menu
     def identify(self) -> None:
@@ -242,7 +340,9 @@ class CommandBot:
     def menu(self) -> list:
         commands = [{"command": c, "description": d} for c, d in COMMANDS]
         commands += [{"command": f"cam{i}", "description": f"Foto: {n.name}"[:256]}
-                     for i, n in enumerate(self.config.nodes, start=1)]
+                     for i, n in enumerate(self.config.nodes, start=1)][:99 if self.ask else 100]
+        if self.ask:
+            commands.append({"command": CHAT_COMMAND[0], "description": CHAT_COMMAND[1]})
         return commands[:100]  # Telegram's limit
 
     def maybe_setup_menu(self) -> bool:
@@ -318,12 +418,46 @@ class CommandBot:
             self.capture(arg.strip(), chat)
         elif cam and 1 <= int(cam.group(1)) <= len(self.config.nodes):
             self.capture(cam.group(1), chat)
+        elif command == "chat":
+            self.chat(arg.strip(), chat, message)
         else:
             self._send_text(chat, self.help_text())
 
     def help_text(self) -> str:
         cams = ", ".join(f"/cam{i}" for i in range(1, len(self.config.nodes) + 1))
-        return HELP.format(cams=cams)
+        return (HELP_CHAT if self.ask else HELP).format(cams=cams)
+
+    # /chat
+    def chat(self, question: str, chat: str, message: dict) -> None:
+        reply_to = message.get("message_id")
+        if self.ask is None or self.run_async is None:
+            return self._send_text(chat, "El chat con Claude no está disponible en esta Jetson.", reply_to)
+        if not question:
+            return self._send_text(chat, "Escribe tu pregunta después del comando, por ejemplo: "
+                                         "/chat ¿están funcionando las cámaras?", reply_to)
+        if len(question) > MAX_QUESTION:
+            return self._send_text(chat, f"La pregunta es muy larga (máximo {MAX_QUESTION} caracteres).", reply_to)
+        sender = message.get("from") or {}
+        who = str(sender.get("id") or chat)
+        asker = " ".join(str(sender.get("first_name") or "alguien").split())[:64] or "alguien"
+        now = self.clock()
+        recent = [t for t in self._chat_times.get(who, []) if now - t < 3600]
+        if len(recent) >= CHAT_PER_HOUR:
+            self._chat_times[who] = recent
+            return self._send_text(chat, f"Llegaste al límite de {CHAT_PER_HOUR} preguntas por hora. "
+                                         "Intenta más tarde.", reply_to)
+
+        def job() -> None:
+            self._send("sendChatAction", {"chat_id": chat, "action": "typing"}, timeout=5)
+            answer = self.ask(question, self.status_text(), asker)
+            if answer:
+                self._send_text(chat, f"🤖 {answer}"[:MAX_REPLY], reply_to)
+            else:
+                self._send_text(chat, "No pude obtener respuesta de Claude. Intenta de nuevo en un momento.", reply_to)
+
+        if not self.run_async(job):
+            return self._send_text(chat, "Claude está ocupado con otras preguntas. Intenta en un minuto.", reply_to)
+        self._chat_times[who] = recent + [now]
 
     def _health(self, node: NodeEndpoint) -> Optional[dict]:
         try:
@@ -413,8 +547,12 @@ class CommandBot:
             result = self.api.call(method, data, files=files, timeout=timeout)
         return result
 
-    def _send_text(self, chat: str, text: str) -> None:
-        self._send("sendMessage", {"chat_id": chat, "text": text})
+    def _send_text(self, chat: str, text: str, reply_to: Optional[int] = None) -> None:
+        data = {"chat_id": chat, "text": text}
+        if reply_to is not None:
+            data["reply_to_message_id"] = reply_to
+            data["allow_sending_without_reply"] = True
+        self._send("sendMessage", data)
 
 
 def main() -> None:
@@ -426,7 +564,9 @@ def main() -> None:
     except ConfigError as exc:
         logger.error("Telegram command bot not started: %s", exc)
         raise SystemExit(2)
-    CommandBot(config, TelegramApi(config.token)).run()
+    ask = ClaudeClient.from_env(os.environ)
+    logger.info("/chat %s", "enabled (host Claude responder)" if ask else "disabled")
+    CommandBot(config, TelegramApi(config.token), ask=ask).run()
 
 
 if __name__ == "__main__":

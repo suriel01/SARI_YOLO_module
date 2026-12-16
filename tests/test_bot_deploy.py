@@ -20,7 +20,8 @@ def sandbox(tmp_path):
     fake = bin_dir / "docker"
     fake.write_text(f'#!/bin/sh\necho "$@" >> "{log}"\necho "UID=$EYES_UID DIR=$EYES_NODES_DIR" >> "{log}"\n')
     fake.chmod(0o755)
-    env = {**os.environ, "PATH": f"{bin_dir}:{os.environ['PATH']}", "EYES_NODES_DIR": str(nodes)}
+    env = {**os.environ, "PATH": f"{bin_dir}:{os.environ['PATH']}", "EYES_NODES_DIR": str(nodes),
+           "HOME": str(tmp_path)}  # the script creates the Claude responder token under $HOME/.config
     return nodes, log, env
 
 

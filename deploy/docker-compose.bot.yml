@@ -1,4 +1,4 @@
-# Telegram command bot (/status, /capture) for every Eyes node on this Jetson.
+# Telegram command bot (/status, /capture, /camN, /chat) for every Eyes node on this Jetson.
 # Run it through deploy/eyes-bot.sh. It reads the node files read-only and reaches each node's
 # authenticated stream port on the host, so it uses the host network and publishes no port.
 # Only one getUpdates poller per bot token: keep the brain's Telegram polling off while it runs.
@@ -17,6 +17,9 @@ services:
       - EYES_NODES_HOST=127.0.0.1
       - HOME=/tmp
       - PYTHONPATH=/app
+      # /chat: the host Claude responder (deploy/claude-responder.sh) on the loopback interface.
+      - SARI_CLAUDE_URL=http://127.0.0.1:8790/ask
+      - SARI_CLAUDE_TOKEN_FILE=/run/sari/claude.token
     working_dir: /app
     read_only: true
     tmpfs:
@@ -27,3 +30,4 @@ services:
       - ALL
     volumes:
       - ${EYES_NODES_DIR:-./nodes}:/nodes:ro
+      - ${EYES_CLAUDE_TOKEN_FILE:?run deploy/eyes-bot.sh}:/run/sari/claude.token:ro

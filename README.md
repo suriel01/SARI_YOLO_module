@@ -113,6 +113,19 @@ Direct Telegram alerts send at most one alert per event type every `TELEGRAM_MIN
 
 It reads `deploy/nodes/*.env` read-only; every node must share one `TELEGRAM_BOT_TOKEN` and `TELEGRAM_CHAT_ID`. `TELEGRAM_CHAT_ID` may list several chats (for example the owner and a family group, `12345,-100777`): every listed chat gets the alerts (each with its own queue) and can use the commands; the bot replies in the chat that asked and logs the id of any other chat it ignores, so it can be added. Keep the group's privacy mode on in BotFather, so the bot only sees commands. On start it replaces the bot's command menu with `/status` and `/capture` (older menus with `/start` and `/stop` are cleared). Telegram allows one reader per bot token: while this bot runs, keep the brain's Telegram polling (`TELEGRAM_POLLING_ENABLED`) off, or both get HTTP 409 (logged).
 
+### `/chat` with the Jetson's Claude
+
+`/chat <question>` (up to 500 characters) sends the question and the current `/status` text to Claude Code on the Jetson host and replies to the message in the same chat. It is only offered when the host responder is configured:
+
+```bash
+claude setup-token   # once, on the Jetson: a long-lived token for unattended use
+install -m 600 /dev/null ~/.config/sari-eyes/claude-oauth.token   # then paste the token into this file
+deploy/claude-responder.sh start   # 127.0.0.1:8790, safe to repeat from cron
+deploy/eyes-bot.sh up
+```
+
+The responder (`sari_eyes.claude_responder`, standard library only) runs `claude -p --tools "" --strict-mcp-config --setting-sources "" --no-session-persistence` in an empty temporary directory with a minimal environment: no tools, no MCP servers, no settings files. A question can only produce text; it cannot run commands, read files or act on hardware. It answers one question at a time (60 s limit, others are told Claude is busy), and each person may ask 10 questions per hour. The bot and the responder share a random token in `~/.config/sari-eyes/claude-responder.token` (0600, created by either script, mounted read-only into the bot). Each answer counts against the Claude subscription signed in on the Jetson. Without `claude-oauth.token` the responder uses the interactive sign-in, which expires.
+
 Each node serves `/health` (JSON, same stream token) with what it measured: camera ok (a frame analyzed and published in the last 10 s), detector loaded, last frame age, FPS, detections, alert route and uptime.
 
 The bot always polls with `allowed_updates=[]`. Telegram stores that filter on the bot token for every poller, so a narrower one would hide the brain's inline-button presses (siren, gates) once the brain polls again.

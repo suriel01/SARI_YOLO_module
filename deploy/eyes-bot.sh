@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
-# Run the Telegram command bot (/status, /capture) for every Eyes node on this Jetson.
+# Run the Telegram command bot (/status, /capture, /camN, /chat) for every Eyes node on this Jetson.
 #   deploy/eyes-bot.sh up|down|restart|ps|logs
 # It reads deploy/nodes/*.env (each must be chmod 600); every node must share one
-# TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID. This script never prints a secret.
+# TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID. /chat also needs deploy/claude-responder.sh start on the host.
+# This script never prints a secret.
 set -euo pipefail
 
 usage() { echo "usage: $0 up|down|restart|ps|logs" >&2; exit 2; }
@@ -31,6 +32,11 @@ for f in "${files[@]}"; do
     exit 1
   fi
 done
+
+export EYES_CLAUDE_TOKEN_FILE=${EYES_CLAUDE_TOKEN_FILE:-${XDG_CONFIG_HOME:-$HOME/.config}/sari-eyes/claude-responder.token}
+if [[ $1 == up || $1 == restart ]]; then
+  "$here/claude-responder.sh" token  # shared with the host responder; created once, never rotated here
+fi
 
 export EYES_NODES_DIR=$nodes_dir
 export EYES_UID=${EYES_UID:-$(id -u)}
