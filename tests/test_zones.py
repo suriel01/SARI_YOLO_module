@@ -79,3 +79,13 @@ def test_anchor_is_the_bottom_centre_of_the_box_normalized():
 def test_degenerate_shapes_are_rejected(bad):
     with pytest.raises(CommandError):
         parse_zones(bad)
+
+
+@pytest.mark.parametrize("bad", [
+    [{"id": "door\n", "kind": "line", "points": [[0, 0], [1, 1]]}],              # "$" matched before a newline
+    [{"id": "a", "kind": ["line"], "points": [[0, 0], [1, 1]]}],                 # unhashable kind
+    [{"id": "a", "kind": "line", "points": [[0, 0], [1, 1]], "direction": {}}],  # unhashable direction
+])
+def test_odd_ids_and_unhashable_values_are_config_errors(bad):
+    with pytest.raises(CommandError):
+        parse_zones(bad)

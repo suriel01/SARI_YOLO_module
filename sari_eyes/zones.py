@@ -21,7 +21,7 @@ DWELL_MIN_S = 1.0
 DWELL_MAX_S = 3600.0
 KINDS = {"polygon", "line"}
 DIRECTIONS = {"any", "a_to_b", "b_to_a"}
-_ID = re.compile(r"^[a-z0-9][a-z0-9_-]{0,31}$")
+_ID = re.compile(r"[a-z0-9][a-z0-9_-]{0,31}")  # always fullmatch: "$" would accept a trailing newline
 
 
 @dataclass(frozen=True)
@@ -67,10 +67,10 @@ def _zone(raw) -> Zone:
     if not isinstance(raw, dict):
         raise CommandError("each zone must be a JSON object")
     zone_id = raw.get("id")
-    if not isinstance(zone_id, str) or not _ID.match(zone_id):
+    if not isinstance(zone_id, str) or not _ID.fullmatch(zone_id):
         raise CommandError("zone id must be a lowercase slug of 1-32 characters")
     kind = raw.get("kind")
-    if kind not in KINDS:
+    if not isinstance(kind, str) or kind not in KINDS:
         raise CommandError(f"zone {zone_id}: kind must be polygon or line")
     points = _points(raw.get("points"), zone_id)
     if kind == "polygon" and not 3 <= len(points) <= MAX_VERTICES:
@@ -92,7 +92,7 @@ def _zone(raw) -> Zone:
         dwell = float(dwell)
 
     direction = raw.get("direction", "any")
-    if direction not in DIRECTIONS or (kind != "line" and direction != "any"):
+    if not isinstance(direction, str) or direction not in DIRECTIONS or (kind != "line" and direction != "any"):
         raise CommandError(f"zone {zone_id}: direction must be one of {', '.join(sorted(DIRECTIONS))} (lines only)")
 
     enabled = raw.get("enabled", True)
