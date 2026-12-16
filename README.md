@@ -54,6 +54,11 @@ start when one is missing. Key rules:
 - `PTZ_AUTO_TRACKING_ALLOWED` (default `false`): the camera never moves on its own. The node boots with
   auto-tracking off; with `true`, only a live (non-retained) command can turn it on: `sari/nodes/<id>/tracking`
   `{"enabled": true}` or `sari/nodes/<id>/config` `{"ptz_tracking": true}`. Disabling is always accepted. Manual PTZ commands are not affected.
+- Camera source (any RTSP camera or DVR channel):
+  - `CAMERA_RTSP_URL` is used as is.
+  - Otherwise the URL is built from `CAMERA_IP`, `CAMERA_USER`, `CAMERA_PASS` (percent-encoded, so `@` or `:` in a password is fine), `CAMERA_PORT` (554), `CAMERA_CHANNEL` (1) and `CAMERA_STREAM` (`main`|`sub`).
+  - `CAMERA_PROFILE` picks the path: `hikvision` (default, `/Streaming/Channels/<ch>01`) or `dahua` (`/cam/realmonitor?channel=<ch>&subtype=0`). A custom path is a template in `CAMERA_RTSP_PATH`, such as `/live/ch{channel}/{stream}`.
+  - `CAMERA_PTZ` (default `true`): set `false` for DVR channels and fixed cameras. PTZ and auto-tracking commands are then refused and the camera is never moved. With PTZ on, ISAPI uses `CAMERA_CHANNEL`.
 - `TRACKER` (default `bytetrack`; `botsort` or `off`): multi-object tracker that gives each person a
   stable `track_id`. The tracker resets whenever the camera starts moving (pan, tilt or zoom) or the
   RTSP stream reopens. It needs `lap` (pinned in `requirements.txt`); rebuild the image after pulling.
@@ -85,3 +90,19 @@ python3 -m venv .venv && .venv/bin/pip install -r requirements-dev.txt
 ```
 
 Tests mock the camera, YOLO, the broker and HTTP; they do not need a Jetson.
+
+## Several cameras on one Jetson
+
+Each camera or DVR channel runs as its own node: its own id, MQTT user, node key, stream port and alert queue. All nodes share the image and a read-only model cache.
+
+1. Get the node's MQTT password and node key from the brain owner. In the brain repo, run `scripts/add-eye-node.sh <node_id>`.
+2. Copy `deploy/nodes/node.env.example` to `deploy/nodes/<node_id>.env` and fill it in. Use a free `STREAM_HOST_PORT` per node, and set `CAMERA_PTZ=false` for DVR channels. Then `chmod 600` the file.
+3. Start the node:
+
+   ```bash
+   deploy/eyes-node.sh up <node_id>
+   ```
+
+   `down`, `restart`, `ps` and `logs` work the same way.
+
+Each node is a compose project `eye-<node_id>` with the container `sari_eye_<node_id>`. The env files and the `data/` folder under `deploy/nodes/` are gitignored.
