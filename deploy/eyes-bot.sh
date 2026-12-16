@@ -11,7 +11,7 @@ usage() { echo "usage: $0 up|down|restart|ps|logs" >&2; exit 2; }
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 nodes_dir=${EYES_NODES_DIR:-$here/nodes}
 case $1 in
-  up) cmd=(up -d) ;;
+  up) cmd=(up -d --force-recreate) ;;  # the bot reads the node files only at start
   down) cmd=(down) ;;
   restart) cmd=(restart) ;;
   ps) cmd=(ps) ;;

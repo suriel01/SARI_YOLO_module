@@ -70,3 +70,11 @@ def test_compose_runs_the_bot_unprivileged_with_read_only_node_files():
 
 def test_script_is_executable():
     assert os.access(SCRIPT, os.X_OK)
+
+
+def test_up_recreates_the_bot_so_it_rereads_the_node_files(sandbox):
+    # The bot reads deploy/nodes/*.env only at start: a new chat or camera needs a fresh container.
+    nodes, log, env = sandbox
+    node(nodes, "Cam1")
+    assert run(env, "up").returncode == 0
+    assert "up -d --force-recreate" in log.read_text()
