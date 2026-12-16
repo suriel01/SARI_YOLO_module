@@ -29,11 +29,11 @@ Branch: `feat/camera-sources` (from `feat/vision-tracking-zones`). Delivery: ask
 ## Tasks
 | ID | Specs | Route | Status | Evidence |
 |---|---|---|---|---|
-| T1 | S1, S2 | inline | pending | |
-| T2 | S3 | inline | pending | |
-| T3 | S4 | inline | pending | |
-| T4 | S6 | inline (brain repo) | pending | |
-| T5 | S5 | inline (Jetson deploy) | pending | |
+| T1 | S1, S2 | inline | done (RED 29 → GREEN) | `b4c96b3` |
+| T2 | S3 | inline | done (with T1) | `b4c96b3` |
+| T3 | S4 | inline | done (RED 11 → GREEN; compose renders) | `7f8c236` |
+| T4 | S6 | inline (brain repo) | script done (RED 6 → GREEN); owner run pending | brain `7de46ef` on `feat/eye-node-provisioning` |
+| T5 | S5 | inline (Jetson deploy) | containers up and streaming; brain identity pending | see L4 |
 
 ## Log
 - L1 (2026-12-16) owner: "tengo una capturadora con 4 camaras en mi casa, las credenciales estan en el proyecto yolo, buscalas y coenctalas lenvanta los contenedores en la jetson"
@@ -45,3 +45,14 @@ Branch: `feat/camera-sources` (from `feat/vision-tracking-zones`). Delivery: ask
   - The brain is not running on the laptop (broker `192.168.1.71:1883` unreachable).
   - The Vision Qro containers are stopped and stay untouched.
   - The untracked `~/SARI_YOLO_module/intrucciones.md` on the Jetson still holds the old `sari_operator` MQTT password in plain text.
+- L4 T5 on the Jetson (2026-12-16).
+  - The branch was shipped as a git bundle; the Jetson checkout is now on `feat/camera-sources`.
+  - Image `sari-eyes:local` is a local overlay on `sari-modulo_ojo:latest` (ultralytics 8.4.150, TensorRT 10.7; no `lap`, so `TRACKER=off`), so nothing was downloaded. The pinned Dockerfile build needs approval to pull the base image.
+  - Node files `deploy/nodes/DVR-Cam{1..4}.env` (0600):
+    - channels 1–4, main stream, `CAMERA_PTZ=false`, ports 8081–8084;
+    - the camera credentials were copied from `settings.yaml` without being printed;
+    - `MQTT_PASSWORD`, `SARI_NODE_KEY` and `TELEGRAM_*` are `<pending>`.
+  - All 4 containers run at 11–15 FPS each. The TensorRT engine loaded, and each node uses about 0.8 GB.
+  - Jetson totals: RAM 5.6/7.6 GB, GPU 97 %, CPU about 55 %. Vision Qro cannot run at the same time.
+  - Authenticated `/snapshot` returns 200 with 960x1080 frames showing the DVR overlays "Camera 01".."04"; without the token it returns 401.
+  - MQTT shows "connection refused", because the brain is down.
